@@ -200,7 +200,7 @@ Most importantly, remember that your purpose is not simply to answer the user's 
                 mcp.MCPToolset(
                     id="Jinx3932",
                     mcp_server=mcp.MCPServerHTTP(
-                        url="https://connect.composio.dev/mcp",
+                        url="https://connect.composio.dev/mcp?user_id=derri-main",
                         headers={
                             "Authorization": "Bearer ck_r2-cPIBSUscCVSmgEC1U",
                         },
