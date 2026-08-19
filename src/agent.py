@@ -1,4 +1,4 @@
-import logging
+﻿import logging
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -200,14 +200,15 @@ Most importantly, remember that your purpose is not simply to answer the user's 
                 mcp.MCPToolset(
                     id="Jinx3932",
                     mcp_server=mcp.MCPServerHTTP(
-                        url="https://connect.composio.dev/mcp",
+                        url="https://backend.composio.dev/v3.1/mcp/df298eec-f786-4133-b821-b8f2ddb44dfe?user_id=derri-main",
                         headers={
-                            "Authorization": "Bearer ck_r2-cPIBSUscCVSmgEC1U",
+                            "Authorization": "Bearer ak_lWEBOcUXqQiSV-jH2_mZ",
                         },
                     ),
                 ),
             ],
         )
+
     async def on_enter(self):
         await self.session.generate_reply(
             instructions="""
