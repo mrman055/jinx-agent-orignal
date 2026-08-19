@@ -29,8 +29,6 @@ coverage/
 .env.*
 
 # VCS, editor, OS
-.git
-.gitignore
 .gitattributes
 .github/
 .idea/
