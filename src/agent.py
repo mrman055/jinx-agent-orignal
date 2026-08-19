@@ -200,9 +200,10 @@ Most importantly, remember that your purpose is not simply to answer the user's 
                 mcp.MCPToolset(
                     id="Jinx3932",
                     mcp_server=mcp.MCPServerHTTP(
-                        url="https://backend.composio.dev/v3.1/mcp/df298eec-f786-4133-b821-b8f2ddb44dfe?user_id=derri-main",
+                        url="https://backend.composio.dev/v3/mcp/df298eec-f786-4133-b821-b8f2ddb44dfe/mcp?user_id=derri-main",
                         headers={
-                            "Authorization": "Bearer ak_lWEBOcUXqQiSV-jH2_mZ",
+                            "x-api-key": "ak_lWEBOcUXqQiSV-jH2_mZ",
+                            "Accept": "application/json, text/event-stream",
                         },
                     ),
                 ),
