@@ -123,13 +123,39 @@ LiveKit provides deep session insights for your agents through [Agent Observabil
 
 ## Deploy to production
 
-To deploy your agent to production, you can use the LiveKit CLI:
+Pushes to `main` run tests, then deploy Jinx to LiveKit Cloud with
+[GitHub Actions](https://docs.livekit.io/deploy/agents/managing-deployments/).
+LiveKit Cloud disks are ephemeral, so the workflow **refuses to deploy** unless
+`JINX_DATABASE_URL` is present as a GitHub secret.
 
-```console
-lk agent create
-```
+You still create the Postgres database **once**. After that, every push ships
+the URL automatically. The password never goes in git.
 
-See the [deploying to production](https://docs.livekit.io/deploy/agents/) guide for detailed instructions and optimization tips.
+### One-time setup
+
+1. Create a Postgres database (any host is fine; [Neon](https://neon.tech/) is a common free option). Copy the connection URL. It must not contain a comma.
+2. In the GitHub repo: **Settings → Secrets and variables → Actions**, add:
+
+   | Secret | Required |
+   |---|---|
+   | `LIVEKIT_URL` | Yes |
+   | `LIVEKIT_API_KEY` | Yes |
+   | `LIVEKIT_API_SECRET` | Yes |
+   | `JINX_DATABASE_URL` | Yes (Postgres) |
+   | `DEEPGRAM_API_KEY` | Yes |
+   | `GOOGLE_API_KEY` | Yes |
+   | `GROQ_API_KEY` | Only if Groq is the LLM backup |
+   | `COMPOSIO_API_KEY` / `COMPOSIO_MCP_URL` | Only if you want Gmail/Spotify/etc. |
+
+3. Create the Cloud agent **once**, so `livekit.toml` exists:
+   - GitHub → Actions → **Deploy Jinx to LiveKit Cloud** → Run workflow → operation `create`, or
+   - locally: `lk agent create`
+
+   Merge the PR that adds `livekit.toml` if GitHub created one.
+
+After that, a push to `main` deploys. Computer access and Home Assistant stay off in Cloud.
+
+Local laptop runs do not need Postgres; they keep using SQLite under `data/`.
 
 ## Join the LiveKit community
 

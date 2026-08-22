@@ -1,0 +1,150 @@
+name: Deploy Jinx to LiveKit Cloud
+
+# Official path: https://docs.livekit.io/deploy/agents/managing-deployments/
+# Secrets are injected as env vars: https://docs.livekit.io/deploy/agents/secrets/
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: create a new Cloud agent, or deploy this repo to an existing one
+        required: true
+        type: choice
+        options:
+          - deploy
+          - create
+        default: deploy
+
+concurrency:
+  group: livekit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install and test
+        run: |
+          uv sync --locked
+          uv run pytest --ignore=tests/test_agent_behavior.py
+
+  deploy:
+    needs: test
+    if: >
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'deploy')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Require livekit.toml
+        run: |
+          if [ ! -f livekit.toml ]; then
+            echo "livekit.toml is missing. Run this workflow with operation=create once,"
+            echo "or run 'lk agent create' locally and commit the generated livekit.toml."
+            exit 1
+          fi
+
+      - name: Build LiveKit agent secrets
+        env:
+          PYTHONPATH: .
+          JINX_DATABASE_URL: ${{ secrets.JINX_DATABASE_URL }}
+          DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          COMPOSIO_MCP_URL: ${{ secrets.COMPOSIO_MCP_URL }}
+          COMPOSIO_USER_ID: ${{ secrets.COMPOSIO_USER_ID }}
+          COMPOSIO_ALLOWED_TOOLS: ${{ secrets.COMPOSIO_ALLOWED_TOOLS }}
+        run: |
+          uv sync --locked
+          {
+            echo "SECRET_LIST<<EOF_SECRET_LIST"
+            uv run python -m src.cloud_secrets
+            echo "EOF_SECRET_LIST"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy LiveKit Cloud agent
+        uses: livekit/deploy-action@v2
+        env:
+          LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+          SECRET_LIST: ${{ env.SECRET_LIST }}
+        with:
+          OPERATION: deploy
+          WORKING_DIRECTORY: .
+
+  create:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'create'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build LiveKit agent secrets
+        env:
+          PYTHONPATH: .
+          JINX_DATABASE_URL: ${{ secrets.JINX_DATABASE_URL }}
+          DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          COMPOSIO_MCP_URL: ${{ secrets.COMPOSIO_MCP_URL }}
+          COMPOSIO_USER_ID: ${{ secrets.COMPOSIO_USER_ID }}
+          COMPOSIO_ALLOWED_TOOLS: ${{ secrets.COMPOSIO_ALLOWED_TOOLS }}
+        run: |
+          uv sync --locked
+          {
+            echo "SECRET_LIST<<EOF_SECRET_LIST"
+            uv run python -m src.cloud_secrets
+            echo "EOF_SECRET_LIST"
+          } >> "$GITHUB_ENV"
+
+      - name: Create LiveKit Cloud agent
+        uses: livekit/deploy-action@v2
+        env:
+          LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+          SECRET_LIST: ${{ env.SECRET_LIST }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          OPERATION: create
+          WORKING_DIRECTORY: .
+
+      - name: Open a PR for livekit.toml
+        uses: peter-evans/create-pull-request@v7
+        with:
+          add-paths: |
+            livekit.toml
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: cloud-agent-${{ github.run_id }}
+          title: Add LiveKit agent config
+          commit-message: Add livekit.toml from Cloud agent create
+          body: |
+            This PR adds `livekit.toml` so later pushes to main can deploy Jinx.
+          base: main
+          delete-branch: true

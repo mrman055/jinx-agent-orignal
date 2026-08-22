@@ -9,13 +9,15 @@ description = "Single prompt voice AI agent built with LiveKit Agents for Python
 requires-python = ">=3.10"
 
 dependencies = [
-    "livekit-agents[mcp]>=1.6.9,<2",
+    "livekit-agents[groq,mcp]>=1.6.9,<2",
     "livekit-plugins-ai-coustics~=0.2",
     "livekit-plugins-noise-cancellation~=0.2",
     "livekit-plugins-deepgram~=1.0",
     "livekit-plugins-google~=1.0",
+    "aiohttp>=3.9.0",
     "python-dotenv",
-    "python-handlebars"
+    "python-handlebars",
+    "psycopg[binary]>=3.2",
 ]
 
 [dependency-groups]
@@ -30,6 +32,8 @@ where = ["src"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 88

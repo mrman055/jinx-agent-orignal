@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jinx · capability registration</title>
+  <style>
+    :root {
+      --bg: #111114;
+      --panel: #1a1a1f;
+      --line: #2c2c34;
+      --text: #ecece8;
+      --muted: #9a9a94;
+      --accent: #c9b896;
+      --ok: #8fbf9f;
+      --bad: #d9897a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 48px 24px 80px;
+    }
+    h1 {
+      font-size: 28px;
+      font-weight: 560;
+      letter-spacing: -0.03em;
+      margin: 0 0 8px;
+    }
+    .lede {
+      color: var(--muted);
+      margin: 0 0 36px;
+      max-width: 46rem;
+    }
+    section {
+      border: 1px solid var(--line);
+      background: var(--panel);
+      padding: 22px 22px 18px;
+      margin-bottom: 18px;
+    }
+    h2 {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin: 0 0 12px;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      color: var(--muted);
+      margin: 12px 0 6px;
+    }
+    input[type="text"],
+    input[type="password"],
+    textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      font: inherit;
+    }
+    textarea { min-height: 88px; resize: vertical; }
+    .row {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .hint { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+    button {
+      margin-top: 16px;
+      background: var(--accent);
+      color: #161612;
+      border: 0;
+      padding: 10px 16px;
+      font: 600 14px/1 "Segoe UI", system-ui, sans-serif;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--line);
+      margin-left: 8px;
+    }
+    #status {
+      margin-top: 20px;
+      font-size: 14px;
+      min-height: 1.5em;
+    }
+    #status.ok { color: var(--ok); }
+    #status.bad { color: var(--bad); }
+    code {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 0.92em;
+      color: var(--accent);
+    }
+    pre {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      padding: 12px;
+      overflow: auto;
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Register capabilities for Jinx</h1>
+    <p class="lede">
+      Fill this page on this PC, then save. Jinx reads what you save here.
+      She will not take folders, tokens, or app names over voice — tell her
+      you registered them in the dashboard.
+    </p>
+
+    <section>
+      <h2>PC access</h2>
+      <p class="hint">
+        Jinx can only see folders you list. She cannot use this from LiveKit
+        Cloud — the agent process has to be running on this computer.
+      </p>
+      <div class="row">
+        <input id="computer-on" type="checkbox" />
+        <label for="computer-on" style="margin:0">Enable PC access</label>
+      </div>
+      <label for="paths">Allowed folders (one per line)</label>
+      <textarea id="paths" placeholder="C:\Users\You\Documents\JinxWorkspace"></textarea>
+      <label for="apps">Allowed apps (optional, comma separated)</label>
+      <input id="apps" type="text" placeholder="notepad, calc" />
+    </section>
+
+    <section>
+      <h2>Home Assistant</h2>
+      <p class="hint">Long-lived token stays on this machine. Jinx will not speak it.</p>
+      <div class="row">
+        <input id="ha-on" type="checkbox" />
+        <label for="ha-on" style="margin:0">Enable Home Assistant</label>
+      </div>
+      <label for="ha-url">URL</label>
+      <input id="ha-url" type="text" placeholder="http://homeassistant.local:8123" />
+      <label for="ha-token">Long-lived access token</label>
+      <input id="ha-token" type="password" autocomplete="off" />
+      <label for="ha-domains">Allowed domains</label>
+      <input id="ha-domains" type="text" value="light, switch, scene, climate, fan, cover" />
+    </section>
+
+    <section>
+      <h2>Background jobs</h2>
+      <p class="hint">
+        No PC keys. Research tasks already persist on this machine. Leave this
+        on unless you want Jinx to stop queueing background work.
+      </p>
+      <div class="row">
+        <input id="bg-on" type="checkbox" checked />
+        <label for="bg-on" style="margin:0">Allow background research</label>
+      </div>
+    </section>
+
+    <button type="button" id="save">Save for Jinx</button>
+    <button type="button" class="secondary" id="reload">Reload saved</button>
+    <p id="status"></p>
+
+    <section>
+      <h2>LiveKit frontend automation</h2>
+      <p class="hint">
+        If Jinx is in a LiveKit room with your own UI, send the same JSON with
+        RPC method <code>jinx.registerCapability</code>, or set participant
+        attributes <code>jinx.cap.computer</code> / <code>jinx.cap.home_assistant</code>.
+      </p>
+      <pre id="rpc-sample"></pre>
+    </section>
+  </main>
+  <script>
+    const statusEl = document.getElementById("status");
+
+    function payload() {
+      const paths = document.getElementById("paths").value
+        .split(/[\n;]+/).map((s) => s.trim()).filter(Boolean);
+      const apps = document.getElementById("apps").value
+        .split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+      const domains = document.getElementById("ha-domains").value
+        .split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+      return {
+        computer: {
+          enabled: document.getElementById("computer-on").checked,
+          allowed_paths: paths,
+          allowed_apps: apps,
+        },
+        home_assistant: {
+          enabled: document.getElementById("ha-on").checked,
+          url: document.getElementById("ha-url").value.trim(),
+          token: document.getElementById("ha-token").value.trim(),
+          allowed_domains: domains,
+        },
+        background: {
+          enabled: document.getElementById("bg-on").checked,
+        },
+      };
+    }
+
+    function setStatus(ok, text) {
+      statusEl.className = ok ? "ok" : "bad";
+      statusEl.textContent = text;
+    }
+
+    async function save() {
+      const body = payload();
+      if (body.computer.enabled && !body.computer.allowed_paths.length) {
+        setStatus(false, "Add at least one folder before enabling PC access.");
+        return;
+      }
+      try {
+        const res = await fetch("/api/capabilities", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          setStatus(false, data.error || "Save failed.");
+          return;
+        }
+        setStatus(true, "Saved. Ask Jinx — she can see this registration now.");
+        document.getElementById("rpc-sample").textContent =
+          "performRpc({ method: 'jinx.registerCapability', payload: " +
+          JSON.stringify(body, null, 2) + " })";
+      } catch (err) {
+        setStatus(false, "Could not reach Jinx. Start her console/dev process first.");
+      }
+    }
+
+    async function reload() {
+      try {
+        const res = await fetch("/api/capabilities");
+        const data = await res.json();
+        const byKind = Object.fromEntries(
+          (data.capabilities || []).map((item) => [item.kind, item])
+        );
+        const computer = byKind.computer;
+        if (computer) {
+          document.getElementById("computer-on").checked = !!computer.enabled;
+          document.getElementById("paths").value = (computer.settings.allowed_paths || []).join("\n");
+          document.getElementById("apps").value = (computer.settings.allowed_apps || []).join(", ");
+        }
+        const ha = byKind.home_assistant;
+        if (ha) {
+          document.getElementById("ha-on").checked = !!ha.enabled;
+          document.getElementById("ha-url").value = ha.settings.url || "";
+          document.getElementById("ha-domains").value = (ha.settings.allowed_domains || []).join(", ");
+        }
+        const bg = byKind.background;
+        if (bg) document.getElementById("bg-on").checked = !!bg.enabled;
+        setStatus(true, "Loaded what Jinx already has.");
+      } catch (err) {
+        setStatus(false, "Nothing saved yet, or Jinx is not running.");
+      }
+    }
+
+    document.getElementById("save").addEventListener("click", save);
+    document.getElementById("reload").addEventListener("click", reload);
+    document.getElementById("rpc-sample").textContent =
+      "performRpc({ destinationIdentity: '<jinx-agent-identity>', method: 'jinx.registerCapability', payload: '{ ...same JSON as Save... }' })";
+    reload();
+  </script>
+</body>
+</html>

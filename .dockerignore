@@ -44,3 +44,7 @@ test/
 tests/
 eval/
 evals/
+
+# Local runtime state — never bake personal memory into an image
+data/
+backups/

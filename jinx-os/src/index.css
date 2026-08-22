@@ -1,0 +1,226 @@
+:root {
+  --bg: #050506;
+  --panel: rgba(12, 12, 15, 0.96);
+  --panel-2: rgba(20, 20, 25, 0.92);
+  --line: rgba(255, 255, 255, 0.08);
+  --tx: rgba(255, 255, 255, 0.94);
+  --tx-2: rgba(255, 255, 255, 0.62);
+  --tx-3: rgba(255, 255, 255, 0.34);
+  --warm: #ff6d00;
+  --gold: #ffd166;
+  --ok: #8fbf9f;
+  --bad: #d9897a;
+  --sans: "Onest", -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: "JetBrains Mono", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--tx-2);
+  font-family: var(--sans);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  min-height: 100%;
+}
+
+.sidebar {
+  border-right: 1px solid var(--line);
+  padding: 28px 18px;
+  background: var(--panel);
+}
+
+.brand {
+  color: var(--tx);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  font-size: 28px;
+  margin: 0 0 4px;
+}
+
+.brand-sub {
+  color: var(--tx-3);
+  font-size: 12px;
+  margin: 0 0 28px;
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav button {
+  text-align: left;
+  background: transparent;
+  color: var(--tx-2);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.nav button.active,
+.nav button:hover {
+  color: var(--tx);
+  background: var(--panel-2);
+  border-color: var(--line);
+}
+
+.main {
+  padding: 36px 40px 64px;
+  overflow: auto;
+}
+
+h1 {
+  color: var(--tx);
+  font-size: 32px;
+  letter-spacing: -0.04em;
+  margin: 0 0 8px;
+}
+
+.lede {
+  max-width: 42rem;
+  margin: 0 0 28px;
+}
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 22px;
+  margin-bottom: 16px;
+  max-width: 720px;
+}
+
+.card h2 {
+  margin: 0 0 8px;
+  color: var(--gold);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 10px 0;
+}
+
+label {
+  display: block;
+  font-size: 13px;
+  color: var(--tx-3);
+  margin: 12px 0 6px;
+}
+
+input[type="text"],
+input[type="password"],
+textarea {
+  width: 100%;
+  background: var(--bg);
+  color: var(--tx);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.primary {
+  background: var(--warm);
+  color: #160800;
+  border: 0;
+  border-radius: 999px;
+  padding: 10px 18px;
+  font-weight: 700;
+}
+
+.ghost {
+  background: transparent;
+  color: var(--tx);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 10px 16px;
+}
+
+.status {
+  min-height: 1.4em;
+  margin-top: 12px;
+  font-size: 14px;
+}
+
+.status.ok {
+  color: var(--ok);
+}
+
+.status.bad {
+  color: var(--bad);
+}
+
+.orb {
+  width: 168px;
+  height: 168px;
+  border-radius: 50%;
+  margin: 12px auto 24px;
+  background: radial-gradient(circle at 35% 30%, #ffb07a, var(--warm) 55%, #3a1400);
+  box-shadow: 0 0 40px rgba(255, 109, 0, 0.28);
+}
+
+.talk-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 24px;
+}
+
+.chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--tx-3);
+}
+
+.chip.ready {
+  color: var(--ok);
+  border-color: rgba(143, 191, 159, 0.4);
+}
+
+code {
+  font-family: var(--mono);
+  color: var(--gold);
+  font-size: 0.92em;
+}
