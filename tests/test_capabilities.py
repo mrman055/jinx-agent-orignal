@@ -172,7 +172,9 @@ def test_status_copy_sends_vander_to_the_frontend():
     from src.capabilities.catalog import spoken_registration_help
 
     help_text = spoken_registration_help()
-    assert "dashboard" in help_text.lower() or "frontend" in help_text.lower()
+    assert "window" in help_text.lower() or "frontend" in help_text.lower()
+    assert "5173" in help_text
+    assert "8788" in help_text
     assert "do not" in help_text.lower() or "don't" in help_text.lower()
 
 

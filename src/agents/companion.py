@@ -14,7 +14,7 @@ from src.agents.context import (
 )
 from src.agents.session_state import SessionState
 from src.agents.turn_policy import TurnPolicyMixin
-from src.greeting import build_companion_greet
+from src.greeting import build_companion_greet, spoken_companion_greeting
 from src.proactive import ReminderManager, resolve_reminder_manager
 from src.safety import ActionGate, SafetyToolsMixin
 from src.tasks import TaskManager, TaskStatus, TaskToolsMixin, resolve_task_manager
@@ -25,7 +25,12 @@ from src.tools.device_tools import DeviceToolsMixin
 from src.tools.location_tools import LocationToolsMixin
 from src.tools.memory_tools import MemoryToolsMixin
 from src.tools.proactive_tools import ProactiveToolsMixin
-from src.tools.realtime_tools import TimeToolsMixin, WeatherToolsMixin
+from src.tools.realtime_tools import (
+    CryptoToolsMixin,
+    MarketToolsMixin,
+    TimeToolsMixin,
+    WeatherToolsMixin,
+)
 from src.tools.registry import build_companion_session_tools, prune_disabled_tools
 
 
@@ -41,6 +46,8 @@ class CompanionAgent(
     CapabilityToolsMixin,
     TimeToolsMixin,
     WeatherToolsMixin,
+    CryptoToolsMixin,
+    MarketToolsMixin,
     Agent,
 ):
     """Primary Jinx persona: chat, memory, background jobs, and handoffs."""
@@ -95,10 +102,6 @@ class CompanionAgent(
 
         _, missed = await self._reminder_manager.restore()
         waiting_tasks = await self._task_manager.restore()
-        greet = build_companion_greet(
-            waiting_tasks=waiting_tasks,
-            missed_reminders=missed,
-        )
 
         if not self._greet_on_enter:
             await self.session.generate_reply(
@@ -111,10 +114,23 @@ class CompanionAgent(
                 await self._task_manager.announce_waiting(waiting_tasks)
             return
 
-        await self.session.generate_reply(
-            instructions=greet,
-            allow_interruptions=True,
+        # Groq paraphrases greeting briefs ("no tasks…"). Speak the empty
+        # wake line verbatim; only LLM the brief when work is waiting.
+        exact = spoken_companion_greeting(
+            waiting_tasks=waiting_tasks,
+            missed_reminders=missed,
         )
+        if exact:
+            await self.session.say(exact, allow_interruptions=True)
+        else:
+            greet = build_companion_greet(
+                waiting_tasks=waiting_tasks,
+                missed_reminders=missed,
+            )
+            await self.session.generate_reply(
+                instructions=greet,
+                allow_interruptions=True,
+            )
         for item in waiting_tasks:
             if item.status is TaskStatus.COMPLETED:
                 await self._task_manager.mark_announced(item.id)
@@ -123,7 +139,7 @@ class CompanionAgent(
     async def transfer_to_research(self, context: RunContext):
         """
         Transfer to Research mode for live web search, webpage reading,
-        weather, crypto prices, or other realtime investigation.
+        or other multi-step realtime investigation.
         """
 
         from src.agents.research import ResearchAgent

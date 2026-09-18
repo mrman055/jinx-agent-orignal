@@ -14,6 +14,18 @@ export type CapabilitiesResponse = {
   message?: string;
 };
 
+export type SessionStatus = CapabilitiesResponse & {
+  agent_name?: string;
+  computer_actions?: string[];
+  api?: string;
+  frontend?: string;
+  apps?: {
+    composio_configured?: boolean;
+    labels?: string[];
+  };
+  voice_only?: string[];
+};
+
 export type TokenResponse = {
   ok: boolean;
   token?: string;
@@ -25,6 +37,11 @@ export type TokenResponse = {
 
 export async function fetchCapabilities(): Promise<CapabilitiesResponse> {
   const res = await fetch("/api/capabilities");
+  return res.json();
+}
+
+export async function fetchStatus(): Promise<SessionStatus> {
+  const res = await fetch("/api/status");
   return res.json();
 }
 

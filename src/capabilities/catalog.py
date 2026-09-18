@@ -6,7 +6,9 @@ from typing import Any
 
 CAPABILITY_KINDS = frozenset({"computer", "home_assistant", "background"})
 
-DASHBOARD_URL = "http://127.0.0.1:8788"
+API_URL = "http://127.0.0.1:8788"
+FRONTEND_URL = "http://127.0.0.1:5173"
+DASHBOARD_URL = FRONTEND_URL
 
 _SECRET_KEYS = frozenset({"token", "api_key", "password", "secret"})
 
@@ -15,12 +17,14 @@ def spoken_registration_help() -> str:
     """What Jinx should tell Vander instead of collecting secrets by voice."""
 
     return (
-        "Vander registers PC folders, allowed apps, and Home Assistant from "
-        "the Jinx dashboard in the frontend, not by speaking keys or paths. "
-        f"The local dashboard is {DASHBOARD_URL}. After he saves there, "
-        "Jinx detects the registration and can use those capabilities. "
+        "Vander registers PC folders, allowed apps, and Home Assistant in "
+        "the Jinx window — sidebar PC, or Settings > PC Access — not by "
+        "speaking keys or paths. "
+        f"The window is {FRONTEND_URL}. The Python API is {API_URL}. "
+        "After he saves PC Access there, Jinx can use those folders. "
         "Do not ask him to dictate tokens, passwords, or full disk paths. "
-        "Point him to the dashboard, then check jinx_capability_status."
+        "Point him to the PC sidebar button (or Settings > PC Access), "
+        "then check jinx_capability_status."
     )
 
 

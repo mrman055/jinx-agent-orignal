@@ -18,7 +18,7 @@ logger = logging.getLogger("agent-Jinx_3932")
 def _disabled_message() -> str:
     return (
         "Computer access is not enabled. Vander registers folders and apps "
-        "in the Jinx dashboard (http://127.0.0.1:8788), then Jinx can use "
+        "in the Jinx window (http://127.0.0.1:5173), then Jinx can use "
         "those allowlisted paths. Do not dictate keys or full-disk access "
         "over voice."
     )

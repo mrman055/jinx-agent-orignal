@@ -6,7 +6,12 @@ from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from src.greeting import build_companion_greet, daypart, local_now
+from src.greeting import (
+    build_companion_greet,
+    daypart,
+    local_now,
+    spoken_companion_greeting,
+)
 
 
 def test_daypart_splits_morning_afternoon_evening():
@@ -35,8 +40,27 @@ def test_morning_greet_asks_about_the_day_when_nothing_is_waiting():
     text = build_companion_greet(now=now, waiting_tasks=[], missed_reminders=[])
     lowered = text.lower()
     assert "morning" in lowered
-    assert "today" in lowered
-    assert "check-in" in lowered
+    assert "what are you working on" in lowered
+    assert "do not mention tasks" in lowered
+
+
+def test_spoken_greeting_is_exact_when_nothing_waiting():
+    now = datetime(2026, 8, 22, 8, 10, tzinfo=ZoneInfo("Asia/Singapore"))
+    assert (
+        spoken_companion_greeting(now=now, waiting_tasks=[], missed_reminders=[])
+        == "Good morning, boss. What are you working on?"
+    )
+
+
+def test_spoken_greeting_defers_to_llm_when_work_finished():
+    done = SimpleNamespace(
+        status=SimpleNamespace(value="completed"),
+        title="LiveKit research",
+        result="Found three options.",
+    )
+    assert (
+        spoken_companion_greeting(waiting_tasks=[done], missed_reminders=[]) is None
+    )
 
 
 def test_greet_reports_finished_work_instead_of_an_empty_hello():

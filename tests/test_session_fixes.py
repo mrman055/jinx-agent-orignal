@@ -257,12 +257,17 @@ def test_configured_apps_come_from_the_allowlist_not_a_live_ping():
     from src.apps_status import configured_app_labels, connected_apps_context
 
     labels = configured_app_labels(
-        ["SPOTIFY_PLAY_MUSIC", "GMAIL_SEND_EMAIL", "GOOGLE_CALENDAR_EVENTS"]
+        [
+            "SPOTIFY_PLAY_MUSIC",
+            "GMAIL_SEND_EMAIL",
+            "GOOGLE_CALENDAR_EVENTS",
+            "GOOGLECALENDAR_FIND_EVENT",
+        ]
     )
     assert labels == ["Spotify", "Gmail", "Google Calendar"]
     note = connected_apps_context(["SPOTIFY_PLAY_MUSIC"])
     assert "Spotify" in note
-    assert "disconnected" in note.lower()
+    assert "not connected" in note.lower()
 
 
 def test_capture_keeps_how_vander_wants_jinx_to_behave():

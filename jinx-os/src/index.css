@@ -1,12 +1,13 @@
 :root {
-  --bg: #050506;
-  --panel: rgba(12, 12, 15, 0.96);
-  --panel-2: rgba(20, 20, 25, 0.92);
-  --line: rgba(255, 255, 255, 0.08);
+  --bg: #070709;
+  --panel: rgba(10, 10, 12, 0.86);
+  --panel-2: rgba(18, 18, 22, 0.92);
+  --line: rgba(255, 255, 255, 0.06);
   --tx: rgba(255, 255, 255, 0.94);
-  --tx-2: rgba(255, 255, 255, 0.62);
-  --tx-3: rgba(255, 255, 255, 0.34);
+  --tx-2: rgba(255, 255, 255, 0.45);
+  --tx-3: rgba(255, 255, 255, 0.25);
   --warm: #ff6d00;
+  --warm-glow: rgba(255, 109, 0, 0.55);
   --gold: #ffd166;
   --ok: #8fbf9f;
   --bad: #d9897a;
@@ -26,7 +27,9 @@ body,
 }
 
 body {
-  background: var(--bg);
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(255, 109, 0, 0.08), transparent 55%),
+    var(--bg);
   color: var(--tx-2);
   font-family: var(--sans);
 }
@@ -43,43 +46,78 @@ button {
 
 .app {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 248px 1fr;
   min-height: 100%;
 }
 
 .sidebar {
   border-right: 1px solid var(--line);
-  padding: 28px 18px;
+  padding: 28px 14px;
   background: var(--panel);
+  backdrop-filter: blur(16px);
+}
+
+.brand-block {
+  padding: 0 10px 22px;
 }
 
 .brand {
   color: var(--tx);
   font-weight: 800;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.05em;
   font-size: 28px;
   margin: 0 0 4px;
+}
+
+.brand::after {
+  content: "";
+  display: block;
+  width: 28px;
+  height: 2px;
+  margin-top: 8px;
+  background: var(--warm);
+  box-shadow: 0 0 12px var(--warm-glow);
 }
 
 .brand-sub {
   color: var(--tx-3);
   font-size: 12px;
-  margin: 0 0 28px;
+  margin: 10px 0 0;
 }
 
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   text-align: left;
   background: transparent;
   color: var(--tx-2);
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 10px 12px;
+}
+
+.nav button span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nav button strong {
+  font-weight: 600;
+  color: inherit;
+}
+
+.nav button em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--tx-3);
 }
 
 .nav button.active,
@@ -89,37 +127,42 @@ button {
   border-color: var(--line);
 }
 
+.nav button.active {
+  box-shadow: inset 2px 0 0 var(--warm);
+}
+
 .main {
-  padding: 36px 40px 64px;
+  padding: 40px 48px 72px;
   overflow: auto;
 }
 
 h1 {
   color: var(--tx);
-  font-size: 32px;
-  letter-spacing: -0.04em;
+  font-size: 34px;
+  letter-spacing: -0.05em;
   margin: 0 0 8px;
 }
 
 .lede {
   max-width: 42rem;
   margin: 0 0 28px;
+  line-height: 1.55;
 }
 
 .card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 18px;
   padding: 22px;
   margin-bottom: 16px;
   max-width: 720px;
 }
 
 .card h2 {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   color: var(--gold);
-  font-size: 13px;
-  letter-spacing: 0.08em;
+  font-size: 12px;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
 }
 
@@ -128,6 +171,11 @@ h1 {
   gap: 12px;
   align-items: center;
   margin: 10px 0;
+}
+
+.row label {
+  margin: 0;
+  color: var(--tx);
 }
 
 label {
@@ -141,33 +189,42 @@ input[type="text"],
 input[type="password"],
 textarea {
   width: 100%;
-  background: var(--bg);
+  background: rgba(0, 0, 0, 0.35);
   color: var(--tx);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 12px;
   padding: 10px 12px;
 }
 
 textarea {
-  min-height: 88px;
+  min-height: 96px;
   resize: vertical;
+}
+
+.primary,
+.ghost {
+  border-radius: 999px;
+  padding: 10px 18px;
+  font-weight: 700;
 }
 
 .primary {
   background: var(--warm);
   color: #160800;
   border: 0;
-  border-radius: 999px;
-  padding: 10px 18px;
-  font-weight: 700;
+  box-shadow: 0 0 24px rgba(255, 109, 0, 0.28);
 }
 
 .ghost {
   background: transparent;
   color: var(--tx);
   border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 10px 16px;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
 }
 
 .status {
@@ -184,13 +241,43 @@ textarea {
   color: var(--bad);
 }
 
+.hint {
+  font-size: 13px;
+  color: var(--tx-2);
+  margin: 8px 0 0;
+  max-width: 40rem;
+}
+
+.talk-stage {
+  text-align: center;
+}
+
+.talk-stage .lede {
+  margin-left: auto;
+  margin-right: auto;
+}
+
 .orb {
-  width: 168px;
-  height: 168px;
+  width: 176px;
+  height: 176px;
   border-radius: 50%;
-  margin: 12px auto 24px;
+  margin: 28px auto 28px;
   background: radial-gradient(circle at 35% 30%, #ffb07a, var(--warm) 55%, #3a1400);
-  box-shadow: 0 0 40px rgba(255, 109, 0, 0.28);
+  box-shadow: 0 0 48px var(--warm-glow);
+}
+
+.orb.live {
+  animation: pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.04);
+  }
 }
 
 .talk-actions {
@@ -199,11 +286,16 @@ textarea {
   justify-content: center;
 }
 
+.card.visualizer {
+  margin-left: auto;
+  margin-right: auto;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 0 0 24px;
+  margin: 0 0 16px;
 }
 
 .chip {
@@ -223,4 +315,20 @@ code {
   font-family: var(--mono);
   color: var(--gold);
   font-size: 0.92em;
+}
+
+@media (max-width: 860px) {
+  .app {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .nav {
+    flex-direction: row;
+    overflow: auto;
+  }
 }

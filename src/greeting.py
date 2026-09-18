@@ -51,6 +51,25 @@ def _task_lines(waiting_tasks: list[Any] | None) -> tuple[list[str], list[str]]:
     return finished, resuming
 
 
+def spoken_companion_greeting(
+    *,
+    now: datetime | None = None,
+    waiting_tasks: list[Any] | None = None,
+    missed_reminders: list[Any] | None = None,
+) -> str | None:
+    """Exact wake line when nothing is waiting. None means use the LLM brief."""
+
+    finished, resuming = _task_lines(waiting_tasks)
+    missed = [
+        str(getattr(item, "message", "") or getattr(item, "title", "") or "").strip()
+        for item in (missed_reminders or [])
+    ]
+    if finished or resuming or any(missed):
+        return None
+    part = daypart((now or local_now()).hour)
+    return f"Good {part}, boss. What are you working on?"
+
+
 def build_companion_greet(
     *,
     now: datetime | None = None,
@@ -94,7 +113,8 @@ def build_companion_greet(
         lines.append("Missed reminders to mention once:\n- " + "\n- ".join(missed[:5]))
     if not finished and not resuming and not missed:
         lines.append(
-            "No leftover tasks. After the greeting, ask what you two are "
-            "doing today — not a project briefing, just a companion check-in."
+            f'Say exactly this shape (swap only the daypart): '
+            f'"Good {part}, boss. What are you working on?" '
+            "Do not mention tasks, setup, completion, or systems."
         )
     return "\n".join(lines)

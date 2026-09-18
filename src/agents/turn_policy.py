@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import os
 import re
 from collections.abc import AsyncGenerator
 from contextlib import suppress
@@ -14,8 +17,8 @@ from livekit.agents.voice.agent import ModelSettings
 
 from src.chat_window import max_spoken_turns, spoken_turn_count, trim_chat_context
 from src.clarity import rewrite_likely_stt
-from src.groq_fallback import canned_schedule_reply
-from src.llm_failover import stream_reply
+from src.groq_fallback import build_groq_llm, canned_schedule_reply, groq_chat_kwargs
+from src.llm_failover import partition_llm_chain, stream_reply
 from src.safety.policy import (
     _is_reversible_spotify_playback,
     _normalize,
@@ -32,6 +35,8 @@ from src.thinking import (
     plan_turn,
 )
 from src.tts_reconnect import leftover_after_drop
+
+logger = logging.getLogger("agent-Jinx_3932")
 
 
 @dataclass(frozen=True)
@@ -457,11 +462,63 @@ class TurnPolicyMixin:
             "tool_choice": tool_choice,
             "conn_options": conn_options,
         }
+        googles, groq = partition_llm_chain(activity_llm)
+        if groq is None:
+            groq = build_groq_llm()
+        prefer_groq = os.getenv("JINX_LLM_PREFER_GROQ", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        # Gemini free-tier 429s hang ~45s inside Google's client. When prefer_groq
+        # is on, skip Google and speak through a slimmed Groq prompt immediately.
+        if prefer_groq:
+            if groq is None:
+                logger.error(
+                    "[Jinx LLM] prefer_groq is on but Groq LLM is unavailable; "
+                    "check JINX_USE_GROQ and GROQ_API_KEY"
+                )
+            else:
+                logger.info(
+                    "[Jinx LLM] prefer_groq — using %s only this turn",
+                    getattr(groq, "model", "?"),
+                )
+                # Pass the full agent tool list — call.tools is empty on
+                # "simple" follow-ups like "Check Accra." after a weather ask.
+                groq_kwargs = groq_chat_kwargs(
+                    chat_kwargs,
+                    tools=tools,
+                    memory_context=getattr(self, "_memory_context", "") or "",
+                )
+                async for chunk in stream_reply(
+                    groq,
+                    None,
+                    chat_kwargs=groq_kwargs,
+                    allow_groq=False,
+                ):
+                    yield chunk
+                return
+
+        primary = googles[0] if googles else activity_llm
+        secondaries = googles[1:] if len(googles) > 1 else []
+        if groq is None and os.getenv("GROQ_API_KEY", "").strip():
+            logger.warning(
+                "[Jinx LLM] GROQ_API_KEY is set but Groq was not attached; "
+                "Gemini failures will mute the turn"
+            )
+        else:
+            logger.info(
+                "[Jinx LLM] turn models google=%s groq=%s",
+                [getattr(m, "model", "?") for m in ([primary] + secondaries)],
+                getattr(groq, "model", None) if groq else None,
+            )
         async for chunk in stream_reply(
-            activity_llm,
-            None,
+            primary,
+            groq,
             chat_kwargs=chat_kwargs,
-            allow_groq=False,
+            allow_groq=groq is not None,
+            secondaries=secondaries,
             memory_context=getattr(self, "_memory_context", "") or "",
         ):
             yield chunk

@@ -75,3 +75,21 @@ def mint_participant_token(
         "agent_name": dispatched,
         "identity": identity,
     }
+
+
+def token_from_request(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Mint a participant token from a JSON body the frontend posts."""
+
+    data = dict(body or {})
+    raw_identity = data.get("identity") or data.get("helper_id") or DEFAULT_IDENTITY
+    identity = str(raw_identity).strip().lower()
+    if identity in {"zoey", "hlp_jinx_main", "jinx", ""}:
+        identity = DEFAULT_IDENTITY
+    name = data.get("name") or data.get("helper_name") or "Vander"
+    room = str(data.get("room") or DEFAULT_ROOM).strip() or DEFAULT_ROOM
+    return mint_participant_token(
+        identity=str(identity),
+        name=str(name),
+        room=room,
+        agent_name=str(data.get("agent_name") or AGENT_NAME),
+    )

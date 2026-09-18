@@ -6,6 +6,7 @@ from livekit.agents import RunContext, function_tool
 
 from src.capabilities.apply import usable
 from src.capabilities.catalog import (
+    API_URL,
     DASHBOARD_URL,
     public_status,
     spoken_registration_help,
@@ -27,13 +28,14 @@ class CapabilityToolsMixin:
 
         Use this when he asks for computer access, smart-home control, or
         how to enable those. Do not collect paths, tokens, or passwords
-        by voice. Tell him to fill the dashboard, then call this again.
+        by voice. Tell him to fill the Jinx window, then call this again.
         """
 
         store = CapabilityStore()
         lines = [
             spoken_registration_help(),
-            f"Dashboard URL: {DASHBOARD_URL}",
+            f"Jinx window: {DASHBOARD_URL}",
+            f"Python API: {API_URL}",
             "",
         ]
         for kind, label in (

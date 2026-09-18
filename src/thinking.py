@@ -164,21 +164,30 @@ def thinking_level_for(depth: TurnDepth) -> str:
     return _THINKING_LEVEL[depth]
 
 
-def thinking_config_for(level: str) -> dict[str, str]:
-    """Gemini 3.7 Flash config. Never emit thinking_budget or minimal."""
+def model_supports_thinking_level(model: str) -> bool:
+    """Gemini 3.x uses thinking_level; 2.x and earlier reject it at chat time."""
 
+    name = str(model or "").lower().strip()
+    return "gemini-3" in name
+
+
+def thinking_config_for(level: str, *, model: str | None = None) -> dict[str, str] | None:
+    """Gemini 3.7 Flash config. Returns None when the model has no thinking_level."""
+
+    if model is not None and not model_supports_thinking_level(model):
+        return None
     safe = level if level in VALID_THINKING_LEVELS else LIVE_VOICE_THINKING_LEVEL
     return {"thinking_level": safe}
 
 
-def live_voice_thinking_config() -> dict[str, str]:
-    return thinking_config_for(LIVE_VOICE_THINKING_LEVEL)
+def live_voice_thinking_config(model: str | None = None) -> dict[str, str] | None:
+    return thinking_config_for(LIVE_VOICE_THINKING_LEVEL, model=model)
 
 
-def background_thinking_config() -> dict[str, str]:
+def background_thinking_config(model: str | None = None) -> dict[str, str] | None:
     """For non-realtime jobs only. Background research today uses search_web."""
 
-    return thinking_config_for(BACKGROUND_THINKING_LEVEL)
+    return thinking_config_for(BACKGROUND_THINKING_LEVEL, model=model)
 
 
 def classify_turn_depth(text: str) -> TurnDepth:
@@ -235,14 +244,16 @@ def plan_turn(text: str) -> TurnPlan:
     return plan_as_speech(cleaned)
 
 
-def extra_kwargs_for(level: str) -> dict[str, Any]:
+def extra_kwargs_for(level: str, *, model: str | None = None) -> dict[str, Any]:
     """Google plugin uses thinking_level; LiveKit Inference uses reasoning_effort."""
 
-    config = thinking_config_for(level)
-    return {
-        "thinking_config": config,
-        "reasoning_effort": _REASONING_EFFORT.get(config["thinking_level"], "low"),
+    config = thinking_config_for(level, model=model)
+    kwargs: dict[str, Any] = {
+        "reasoning_effort": _REASONING_EFFORT.get(level, "low"),
     }
+    if config is not None:
+        kwargs["thinking_config"] = config
+    return kwargs
 
 
 def apply_thinking_config(llm_obj: object, level: str | None) -> None:
@@ -257,7 +268,6 @@ def apply_thinking_config(llm_obj: object, level: str | None) -> None:
 
     instances = getattr(llm_obj, "_llm_instances", None)
     targets = list(instances) if instances else [llm_obj]
-    thinking: Any = thinking_config_for(level) if level else NOT_GIVEN
     effort = _REASONING_EFFORT.get(level or "", "low")
 
     for instance in targets:
@@ -266,6 +276,14 @@ def apply_thinking_config(llm_obj: object, level: str | None) -> None:
         opts = getattr(instance, "_opts", None)
         if opts is None:
             continue
+        model_name = str(
+            getattr(instance, "model", "") or getattr(opts, "model", "")
+        ).lower()
+        if level:
+            thinking_cfg = thinking_config_for(level, model=model_name)
+            thinking: Any = thinking_cfg if thinking_cfg is not None else NOT_GIVEN
+        else:
+            thinking = NOT_GIVEN
         if hasattr(opts, "thinking_config"):
             opts.thinking_config = thinking
         extra = getattr(opts, "extra_kwargs", None)

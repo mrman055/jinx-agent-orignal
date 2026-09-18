@@ -99,6 +99,22 @@ def test_live_conversation_never_uses_medium_or_high_thinking():
         assert "thinking_budget" not in kwargs["thinking_config"]
 
 
+def test_gemini_20_flash_skips_thinking_level():
+    from src.thinking import (
+        live_voice_thinking_config,
+        model_supports_thinking_level,
+        thinking_config_for,
+    )
+
+    assert model_supports_thinking_level("gemini-3.5-flash") is True
+    assert model_supports_thinking_level("gemini-2.0-flash") is False
+    assert live_voice_thinking_config("gemini-2.0-flash") is None
+    assert thinking_config_for("low", model="gemini-2.0-flash") is None
+    assert thinking_config_for("low", model="gemini-3.5-flash") == {
+        "thinking_level": "low"
+    }
+
+
 def test_background_thinking_is_medium_not_live_voice():
     from src.thinking import (
         BACKGROUND_THINKING_LEVEL,
@@ -503,7 +519,8 @@ def test_apply_thinking_config_can_clear_thinking_for_tool_followups():
 
 def test_apply_thinking_config_skips_groq_so_backup_stays_cheap():
     google_llm = SimpleNamespace(
-        _opts=SimpleNamespace(thinking_config={"thinking_level": "low"})
+        model="gemini-3.5-flash",
+        _opts=SimpleNamespace(thinking_config={"thinking_level": "low"}, model="gemini-3.5-flash"),
     )
 
     class _Groq:
@@ -516,7 +533,8 @@ def test_apply_thinking_config_skips_groq_so_backup_stays_cheap():
     assert google_llm._opts.thinking_config["thinking_level"] == "high"
     assert groq_llm._opts.extra_kwargs == {}
     google_llm = SimpleNamespace(
-        _opts=SimpleNamespace(thinking_config={"thinking_level": "low"})
+        model="gemini-3.5-flash",
+        _opts=SimpleNamespace(thinking_config={"thinking_level": "low"}, model="gemini-3.5-flash"),
     )
     inference_llm = SimpleNamespace(_opts=SimpleNamespace(extra_kwargs={}))
     adapter = SimpleNamespace(_llm_instances=[google_llm, inference_llm])

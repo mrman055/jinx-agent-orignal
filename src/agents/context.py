@@ -20,11 +20,13 @@ def build_memory_context(
 ) -> str:
     """Session-start memory notes. Keep this short: it is on every request."""
 
+    from src.memory_temporal import annotate_memory_record
+
     parts: list[str] = []
     if important_memories:
         memory_lines = [
             (
-                f"- {memory['memory']} "
+                f"- {annotate_memory_record(memory)} "
                 f"(category: {memory['category']}, "
                 f"importance: {memory['importance']})"
             )
@@ -34,6 +36,7 @@ def build_memory_context(
             "\n\nIMPORTANT LONG-TERM MEMORIES ABOUT VANDER AND THE PROJECT:\n"
             + "\n".join(memory_lines)
             + "\n\nUse these memories naturally when relevant. "
+            "If a memory says a date has passed, do not treat it as still upcoming. "
             "Do not mention the memory system unless Vander asks about it."
         )
     if inferred_count > 0:

@@ -1,3 +1,4 @@
+import "@livekit/components-styles";
 import { useEffect, useState } from "react";
 import {
   BarVisualizer,
@@ -54,11 +55,12 @@ export function Talk() {
   }
 
   return (
-    <section>
+    <section className="talk-stage">
       <h1>Talk</h1>
       <p className="lede">
-        This window joins the same LiveKit room as Python Jinx. Start the agent
-        with <code>uv run python src/agent.py dev</code> first, then connect.
+        This window joins the same LiveKit room as Python Jinx (
+        <code>Jinx_3932</code>). Start her with{" "}
+        <code>uv run python src/agent.py dev</code>, then connect.
       </p>
       <div className="orb" aria-hidden="true" />
       <div className="talk-actions">
@@ -80,18 +82,17 @@ function TalkingHud({ onLeave }: { onLeave: () => void }) {
   }, [state]);
 
   return (
-    <section>
+    <section className="talk-stage">
       <h1>Talk</h1>
-      <p className="lede">
-        Jinx is in the room. Speak normally. Leave when you are done.
-      </p>
-      <div className="card">
+      <p className="lede">Jinx is in the room. Speak normally. Leave when you are done.</p>
+      <div className="orb live" aria-hidden="true" />
+      <div className="card visualizer">
         <h2>{label}</h2>
         <BarVisualizer
           state={state}
-          barCount={16}
+          barCount={18}
           trackRef={audioTrack}
-          style={{ height: 80 }}
+          style={{ height: 88 }}
         />
       </div>
       <div className="talk-actions">

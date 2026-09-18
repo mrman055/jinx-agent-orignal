@@ -150,38 +150,8 @@ class WeatherToolsMixin:
             return f"Unable to retrieve live weather for '{location}'. Error: {exc}"
 
 
-class RealtimeToolsMixin(TimeToolsMixin, WeatherToolsMixin):
-    """Live time/web/weather/crypto @function_tool methods."""
-
-    @function_tool
-    async def jinx_search_web(
-        self,
-        context: RunContext,
-        query: str,
-    ) -> str:
-        """
-        Search the live public web.
-
-        Use this for current information, research, news, companies,
-        products, technology, events, recent developments, and topics where
-        live information is important.
-        """
-
-        logger.info("[Jinx Web Search] %s", query)
-        async with slow_work(context, "jinx_search_web"):
-            return await search_web(query)
-
-    @function_tool
-    async def jinx_read_webpage(
-        self,
-        context: RunContext,
-        url: str,
-    ) -> str:
-        """Retrieve readable text from a public webpage."""
-
-        logger.info("[Jinx Web Reader] %s", url)
-        async with slow_work(context, "jinx_read_webpage"):
-            return await read_webpage(url)
+class CryptoToolsMixin:
+    """One-shot live crypto price for companion and research."""
 
     @function_tool
     async def jinx_get_live_crypto_price(
@@ -290,3 +260,61 @@ class RealtimeToolsMixin(TimeToolsMixin, WeatherToolsMixin):
                 f"Unable to retrieve live crypto data for "
                 f"'{cryptocurrency}'. Error: {exc}"
             )
+
+
+class MarketToolsMixin:
+    """Live stock and index quotes."""
+
+    @function_tool
+    async def jinx_get_live_market_quote(
+        self,
+        context: RunContext,
+        symbol_or_name: str,
+    ) -> str:
+        """
+        Get a live stock or market-index quote (Nasdaq, S&P 500, Dow, tickers).
+
+        Use for current index levels and stock prices. Do not invent quotes.
+        """
+
+        from src.tools.market_ops import fetch_market_quote
+
+        logger.info("[Jinx Market] %s", symbol_or_name)
+        async with slow_work(context, "jinx_get_live_market_quote"):
+            return await fetch_market_quote(symbol_or_name)
+
+
+class RealtimeToolsMixin(
+    TimeToolsMixin, WeatherToolsMixin, CryptoToolsMixin, MarketToolsMixin
+):
+    """Live time/web/weather/crypto/market @function_tool methods."""
+
+    @function_tool
+    async def jinx_search_web(
+        self,
+        context: RunContext,
+        query: str,
+    ) -> str:
+        """
+        Search the live public web.
+
+        Use this for current information, research, news, companies,
+        products, technology, events, recent developments, and topics where
+        live information is important.
+        """
+
+        logger.info("[Jinx Web Search] %s", query)
+        async with slow_work(context, "jinx_search_web"):
+            return await search_web(query)
+
+    @function_tool
+    async def jinx_read_webpage(
+        self,
+        context: RunContext,
+        url: str,
+    ) -> str:
+        """Retrieve readable text from a public webpage."""
+
+        logger.info("[Jinx Web Reader] %s", url)
+        async with slow_work(context, "jinx_read_webpage"):
+            return await read_webpage(url)

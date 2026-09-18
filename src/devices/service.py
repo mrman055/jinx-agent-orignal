@@ -27,8 +27,8 @@ class DeviceService:
     def _disabled_message(self) -> str:
         return (
             "Smart-home device access is not enabled. Vander saves the Home "
-            "Assistant URL and token in the Jinx dashboard "
-            "(http://127.0.0.1:8788). Do not speak the token."
+            "Assistant URL and token in the Jinx window "
+            "(http://127.0.0.1:5173). Do not speak the token."
         )
 
     async def list_devices(self, *, limit: int = 40) -> str:

@@ -352,7 +352,8 @@ def test_interruptions_stay_on_but_ignore_empty_speaker_echo():
     assert interruption.get("enabled") is not False
     assert interruption.get("resume_false_interruption") is not False
     assert interruption.get("min_words") == INTERRUPTION_MIN_WORDS == 1
-    assert interruption.get("min_duration") == INTERRUPTION_MIN_DURATION_S == 0.5
+    assert interruption.get("min_duration") == INTERRUPTION_MIN_DURATION_S == 0.85
+    assert interruption.get("false_interruption_timeout") == 1.5
 
     assert not transcript_meets_interruption_gate("")
     assert transcript_meets_interruption_gate("Stop.")
@@ -366,6 +367,7 @@ def test_interruptions_stay_on_but_ignore_empty_speaker_echo():
 def test_primary_llm_uses_supported_thinking_level(monkeypatch):
     from src.agent import PRIMARY_LLM_MODEL, build_llm
 
+    monkeypatch.delenv("JINX_LLM_PRIMARY_MODEL", raising=False)
     monkeypatch.setenv("JINX_LLM_FALLBACK_MODEL", "")
     primary = build_llm()
     assert PRIMARY_LLM_MODEL == "gemini-3.5-flash"
@@ -374,13 +376,27 @@ def test_primary_llm_uses_supported_thinking_level(monkeypatch):
     assert "thinking_budget" not in primary._opts.thinking_config
 
 
+def test_primary_llm_honors_env_override(monkeypatch):
+    from src.agent import build_llm
+
+    monkeypatch.setenv("JINX_LLM_PRIMARY_MODEL", "gemini-2.0-flash")
+    monkeypatch.setenv("JINX_LLM_FALLBACK_MODEL", "")
+    primary = build_llm()
+    assert primary.model == "gemini-2.0-flash"
+    from livekit.agents.types import NOT_GIVEN
+
+    assert primary._opts.thinking_config in (None, NOT_GIVEN, {})
+
+
 def test_llm_fallback_defaults_to_gemini_37_without_groq(monkeypatch):
     from livekit.agents import llm as livekit_llm
 
     from src.agent import LLM_ATTEMPT_TIMEOUT_SECONDS, build_llm
 
+    monkeypatch.delenv("JINX_LLM_PRIMARY_MODEL", raising=False)
     monkeypatch.delenv("JINX_LLM_FALLBACK_MODEL", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("JINX_GROQ_MODEL", raising=False)
     adapter = build_llm()
     assert isinstance(adapter, livekit_llm.FallbackAdapter)
     assert adapter._llm_instances[0].model == "gemini-3.5-flash"
@@ -391,21 +407,40 @@ def test_llm_fallback_defaults_to_gemini_37_without_groq(monkeypatch):
     assert LLM_ATTEMPT_TIMEOUT_SECONDS >= 10
 
 
-def test_llm_fallback_stays_on_gemini_even_when_a_groq_key_is_set(monkeypatch):
+def test_llm_fallback_appends_groq_when_key_is_set(monkeypatch):
     from livekit.agents import llm as livekit_llm
 
     from src.agent import build_llm
 
+    monkeypatch.delenv("JINX_LLM_PRIMARY_MODEL", raising=False)
     monkeypatch.delenv("JINX_LLM_FALLBACK_MODEL", raising=False)
     monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
+    monkeypatch.setenv("JINX_USE_GROQ", "true")
+    monkeypatch.delenv("JINX_GROQ_MODEL", raising=False)
+    monkeypatch.delenv("JINX_LLM_PREFER_GROQ", raising=False)
     adapter = build_llm()
     assert isinstance(adapter, livekit_llm.FallbackAdapter)
     assert adapter._llm_instances[0].model == "gemini-3.5-flash"
-    fallback = adapter._llm_instances[1]
-    assert fallback.model == "gemini-3.7-flash"
-    assert "google" in type(fallback).__module__
-    assert "groq" not in type(fallback).__module__
+    assert adapter._llm_instances[1].model == "gemini-3.7-flash"
+    groq = adapter._llm_instances[2]
+    assert "groq" in type(groq).__module__
+    assert "gpt-oss-120b" in str(getattr(groq, "model", ""))
 
+
+def test_llm_prefer_groq_puts_groq_first(monkeypatch):
+    from livekit.agents import llm as livekit_llm
+
+    from src.agent import build_llm
+
+    monkeypatch.delenv("JINX_LLM_PRIMARY_MODEL", raising=False)
+    monkeypatch.delenv("JINX_LLM_FALLBACK_MODEL", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
+    monkeypatch.setenv("JINX_USE_GROQ", "true")
+    monkeypatch.setenv("JINX_LLM_PREFER_GROQ", "true")
+    adapter = build_llm()
+    assert isinstance(adapter, livekit_llm.FallbackAdapter)
+    assert "groq" in type(adapter._llm_instances[0]).__module__
+    assert adapter._llm_instances[1].model == "gemini-3.5-flash"
 
 def test_llm_fallback_can_use_livekit_inference_when_asked(monkeypatch):
     from livekit.agents import llm as livekit_llm
@@ -415,6 +450,7 @@ def test_llm_fallback_can_use_livekit_inference_when_asked(monkeypatch):
     monkeypatch.setenv("JINX_LLM_FALLBACK_MODEL", "openai/gpt-4o-mini")
     monkeypatch.setenv("LIVEKIT_API_KEY", "test-key")
     monkeypatch.setenv("LIVEKIT_API_SECRET", "test-secret")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     adapter = build_llm()
     assert isinstance(adapter, livekit_llm.FallbackAdapter)
     fallback = adapter._llm_instances[1]
@@ -428,5 +464,6 @@ def test_fallback_can_be_disabled(monkeypatch):
     from src.agent import build_llm
 
     monkeypatch.setenv("JINX_LLM_FALLBACK_MODEL", "")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
 
     assert not isinstance(build_llm(), livekit_llm.FallbackAdapter)

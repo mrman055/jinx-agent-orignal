@@ -14,14 +14,17 @@ logger = logging.getLogger("agent-Jinx_3932")
 
 
 def _format_memory_line(item: dict) -> str:
+    from src.memory_temporal import annotate_memory_record
+
     expiry = item.get("expires_at")
     expiry_bit = f", expires {expiry}" if expiry else ""
     source = item.get("source") or "user"
     inferred = ", inferred" if source == "auto" else ""
+    text = annotate_memory_record(item)
     return (
         f"[{item['category']}/{item.get('memory_type', 'context')}] "
         f"Importance {item.get('importance', 3)}: "
-        f"{item['memory']} "
+        f"{text} "
         f"(memory ID {item['id']}{inferred}{expiry_bit})"
     )
 

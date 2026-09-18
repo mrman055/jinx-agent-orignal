@@ -80,3 +80,47 @@ async def test_successful_stream_is_spoken_in_order():
         async for chunk in stream_reply(primary, None, chat_kwargs={})
     ]
     assert spoken == ["Hello. ", "How are you?"]
+
+
+@pytest.mark.asyncio
+async def test_groq_failover_speaks_when_primary_dies_before_flush():
+    stub = ChatChunk(id="p", delta=ChoiceDelta(content="I'm doing really"))
+    full = ChatChunk(
+        id="f",
+        delta=ChoiceDelta(content="I'm doing really well, thanks for asking."),
+    )
+    primary = _LLM(_Stream([stub], error=RuntimeError("429 RESOURCE_EXHAUSTED")))
+    groq = _LLM(_Stream([full]))
+
+    spoken = [
+        chunk.delta.content
+        async for chunk in stream_reply(
+            primary,
+            groq,
+            chat_kwargs={"chat_ctx": None, "tools": []},
+            allow_groq=True,
+        )
+    ]
+    assert spoken == ["I'm doing really well, thanks for asking."]
+
+
+@pytest.mark.asyncio
+async def test_secondary_google_is_tried_before_groq():
+    stub = ChatChunk(id="p", delta=ChoiceDelta(content="I'm doing really"))
+    secondary_full = ChatChunk(id="s", delta=ChoiceDelta(content="Secondary reply."))
+    groq_full = ChatChunk(id="g", delta=ChoiceDelta(content="Groq reply."))
+    primary = _LLM(_Stream([stub], error=RuntimeError("429")))
+    secondary = _LLM(_Stream([secondary_full]))
+    groq = _LLM(_Stream([groq_full]))
+
+    spoken = [
+        chunk.delta.content
+        async for chunk in stream_reply(
+            primary,
+            groq,
+            chat_kwargs={},
+            allow_groq=True,
+            secondaries=[secondary],
+        )
+    ]
+    assert spoken == ["Secondary reply."]

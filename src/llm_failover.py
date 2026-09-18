@@ -23,6 +23,8 @@ from livekit.agents.types import APIConnectOptions
 
 from src.groq_fallback import groq_chat_kwargs
 
+logger = __import__("logging").getLogger("agent-Jinx_3932")
+
 _SENTENCE_END = re.compile(r"[.!?…][\"')\]]*\s*$")
 
 # Client-side wait for Gemini's first speakable chunk on small talk only.
@@ -61,14 +63,30 @@ def ready_to_speak(
 
 
 def split_fallback_llms(activity_llm: Any) -> tuple[Any, Any | None]:
-    """Use Google and Groq directly. The adapter would send Groq the fat prompt."""
+    """Use Google first. Return Groq separately so the prompt can be slimmed."""
 
     instances = getattr(activity_llm, "_llm_instances", None)
     if not instances:
         return activity_llm, None
-    primary = instances[0]
-    backup = instances[1] if len(instances) > 1 else None
-    return primary, backup
+    googles = [inst for inst in instances if "groq" not in type(inst).__module__]
+    groq = next((inst for inst in instances if "groq" in type(inst).__module__), None)
+    if not googles:
+        return instances[0], groq
+    return googles[0], groq
+
+
+def partition_llm_chain(activity_llm: Any) -> tuple[list[Any], Any | None]:
+    """Split a FallbackAdapter into Google/Inference models and optional Groq."""
+
+    instances = getattr(activity_llm, "_llm_instances", None)
+    if not instances:
+        module = type(activity_llm).__module__
+        if "groq" in module:
+            return [], activity_llm
+        return [activity_llm], None
+    googles = [inst for inst in instances if "groq" not in type(inst).__module__]
+    groq = next((inst for inst in instances if "groq" in type(inst).__module__), None)
+    return googles, groq
 
 
 def fallback_llm(activity_llm: Any) -> Any | None:
@@ -93,40 +111,58 @@ async def stream_reply(
     chat_kwargs: Mapping[str, Any],
     allow_groq: bool = False,
     memory_context: str = "",
+    secondaries: list[Any] | None = None,
 ) -> AsyncGenerator[llm.ChatChunk | str, None]:
-    """Speak Gemini. Do not fail over to Groq; that model cannot share tools or memory."""
+    """Speak Gemini first; optional second Google; Groq last with a slim prompt."""
 
     kwargs = dict(chat_kwargs)
-    use_groq = bool(allow_groq and fallback is not None)
-    timeout = PRIMARY_TTFT_SECONDS if use_groq else None
     # Never sit through Google's 2s x 3 retries. Gemini 504s are common; waiting
     # made "remember" turns take 30s+.
     kwargs["conn_options"] = without_provider_retries(kwargs.get("conn_options"))
+    google_models = [primary, *(secondaries or [])]
+    use_groq = bool(allow_groq and fallback is not None)
     spoken = False
-    try:
-        async for chunk in _stream_one(
-            primary,
-            kwargs,
-            hold_stub=True,
-            first_chunk_timeout=timeout,
-        ):
-            spoken = True
-            yield chunk
-        return
-    except Exception:
-        if spoken:
-            return
-        if not use_groq:
-            raise
+    last_error: BaseException | None = None
 
+    for index, model in enumerate(google_models):
+        hold_stub = index == 0
+        timeout = PRIMARY_TTFT_SECONDS if (use_groq and index == 0) else None
+        try:
+            async for chunk in _stream_one(
+                model,
+                kwargs,
+                hold_stub=hold_stub,
+                first_chunk_timeout=timeout,
+            ):
+                spoken = True
+                yield chunk
+            return
+        except Exception as error:
+            last_error = error
+            if spoken:
+                return
+
+    if not use_groq:
+        if last_error is not None:
+            raise last_error
+        return
+
+    logger.info(
+        "[Jinx LLM] Gemini failed; failing over to Groq (%s)",
+        getattr(fallback, "model", type(fallback).__name__),
+    )
     groq_kwargs = groq_chat_kwargs(
         kwargs,
         tools=kwargs.get("tools"),
         memory_context=memory_context,
     )
-    async for chunk in _stream_one(fallback, groq_kwargs, hold_stub=False):
-        yield chunk
-
+    try:
+        async for chunk in _stream_one(fallback, groq_kwargs, hold_stub=False):
+            yield chunk
+    except Exception as groq_error:
+        if last_error is not None:
+            raise groq_error from last_error
+        raise
 
 async def _stream_one(
     model: Any,

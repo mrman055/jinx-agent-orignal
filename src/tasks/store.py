@@ -105,6 +105,23 @@ class TaskStore:
             connection.close()
         return _row_to_task(row) if row is not None else None
 
+    def list_recent(self, limit: int = 50) -> list:
+        limit = max(1, min(int(limit), 200))
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                """
+                SELECT * FROM tasks
+                WHERE user_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (current_user_id(), limit),
+            ).fetchall()
+        finally:
+            connection.close()
+        return [_row_to_task(row) for row in rows]
+
     def list_unfinished(self) -> list:
         return self._list_by_status(("queued", "running", "interrupted"))
 

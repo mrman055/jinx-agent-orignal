@@ -1,22 +1,24 @@
-# Jinx window
+# Spare window
 
-This is the desktop UI for the Python LiveKit agent in this repo.
+Do not use this folder for the designed Jinx UI.
 
-The Google AI Studio export had no React source (`App.tsx` was empty) and shipped a second Firebase / Gemini / skill-pack backend. That extra OS is **not** in this folder.
+The original interface is:
 
-**Kept:** dark Jinx look, Talk (LiveKit), PC / Home Assistant / background registration.
+`C:\Users\derri\Downloads\JONX FRONTEND ORG`
 
-**Removed:** Firebase auth, Gemini Node server, skill packs, automations, companion swap, Tauri/Claude bridge, voice marketplace, fake Composio catalog.
+**In the window:** Talk (LiveKit), PC folders, Home Assistant, Apps via Composio, background jobs, status.
+
+**Not in the window:** Firebase, skill packs, automations, portals, companion swap, fake app chips, or a second Gemini backend. Those stay out so they cannot fight this agent.
 
 ## Run locally
 
-In one terminal, from the repo root:
+From the repo root:
 
 ```powershell
 $env:PYTHONUTF8 = "1"; $env:PYTHONIOENCODING = "utf-8"; uv run python src/agent.py dev
 ```
 
-In another:
+Then:
 
 ```powershell
 cd jinx-os
@@ -24,4 +26,4 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Talk joins `jinx_voice_room` and dispatches agent `Jinx_3932`.
+Open http://127.0.0.1:5173. Talk joins `jinx_voice_room` and dispatches `Jinx_3932`.

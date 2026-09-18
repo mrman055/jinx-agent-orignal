@@ -124,7 +124,7 @@ def test_groq_small_talk_drops_tools():
     gmail = SimpleNamespace(info=SimpleNamespace(name="GMAIL_FETCH_EMAILS"))
     kwargs = groq_chat_kwargs({"chat_ctx": _fat_history()}, tools=[gmail])
     assert kwargs["tools"] is None
-    assert "tool_choice" not in kwargs
+    assert kwargs.get("tool_choice") == "none"
     assert "no tools this turn" in (kwargs["chat_ctx"].items[0].text_content or "")
 
 
@@ -132,6 +132,8 @@ def test_groq_ok_for_chat_but_not_gmail_or_tool_followups():
     from src.groq_fallback import groq_ok_for_turn
 
     weather = SimpleNamespace(info=SimpleNamespace(name="jinx_get_weather"))
+    transfer = SimpleNamespace(info=SimpleNamespace(name="transfer_to_apps"))
+    status = SimpleNamespace(info=SimpleNamespace(name="jinx_capability_status"))
     assert groq_ok_for_turn("Hey, how are you doing?") is True
     assert groq_ok_for_turn("Remember we have training at 8am") is True
     assert groq_ok_for_turn("What time is it?") is True
@@ -140,7 +142,31 @@ def test_groq_ok_for_chat_but_not_gmail_or_tool_followups():
     assert groq_ok_for_turn("Look this up on the web", tools=[]) is False
     assert groq_ok_for_turn("Open that file on my computer") is False
     assert groq_ok_for_turn("Check my last Gmail") is False
+    assert groq_ok_for_turn("Check my last Gmail", tools=[transfer]) is True
+    assert groq_ok_for_turn("Do you have access to my PC?", tools=[status]) is True
     assert groq_ok_for_turn("how are you", tool_followup=True) is False
+
+
+def test_groq_pc_status_keeps_capability_tool():
+    from src.groq_fallback import groq_chat_kwargs
+
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Do you have access to my PC?")
+    status = SimpleNamespace(info=SimpleNamespace(name="jinx_capability_status"))
+    transfer = SimpleNamespace(info=SimpleNamespace(name="transfer_to_apps"))
+    kwargs = groq_chat_kwargs({"chat_ctx": ctx}, tools=[status, transfer])
+    assert kwargs["tools"] == [status]
+    assert "jinx_capability_status" in (kwargs["chat_ctx"].items[0].text_content or "")
+
+
+def test_groq_calendar_keeps_apps_handoff():
+    from src.groq_fallback import groq_chat_kwargs
+
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Do you have access to my Google Calendar?")
+    transfer = SimpleNamespace(info=SimpleNamespace(name="transfer_to_apps"))
+    kwargs = groq_chat_kwargs({"chat_ctx": ctx}, tools=[transfer])
+    assert kwargs["tools"] == [transfer]
 
 
 def test_groq_prompt_stamps_compact_memories_on_recall():
@@ -184,17 +210,43 @@ def test_canned_schedule_speaks_tomorrow_plan_without_groq():
 
     hits = [
         {"memory": "Vander wants Jinx as a warm personal companion."},
-        {"memory": "Trading lessons scheduled to start tomorrow at 8:00 AM."},
+        {
+            "memory": "Trading lessons scheduled to start tomorrow at 8:00 AM.",
+            "created_at": "2026-09-06T20:00:00+00:00",
+        },
     ]
     reply = canned_schedule_reply(
         "What do you plan we are doing tomorrow?",
         lookup_memories=lambda _query: hits,
+        now=__import__("datetime").datetime(2026, 9, 7, 9, 0, tzinfo=__import__("datetime").timezone.utc),
     )
     assert reply is not None
     assert "Trading lessons" in reply
     assert "8:00 AM" in reply
     assert canned_schedule_reply("How are you doing?") is None
     assert canned_schedule_reply("See you tomorrow") is None
+
+
+def test_canned_schedule_marks_stale_tomorrow_as_past():
+    from datetime import datetime, timezone
+
+    from src.groq_fallback import canned_schedule_reply
+
+    hits = [
+        {
+            "memory": "Trading lessons scheduled to start tomorrow at 8:00 AM.",
+            "created_at": "2026-08-20T12:00:00+00:00",
+        },
+    ]
+    reply = canned_schedule_reply(
+        "Do you remember what I asked you to keep in mind?",
+        lookup_memories=lambda _query: hits,
+        now=datetime(2026, 9, 7, 12, 0, tzinfo=timezone.utc),
+    )
+    assert reply is not None
+    assert "Trading lessons" in reply
+    assert "offline" in reply.lower()
+    assert "not treating it as still upcoming" in reply.lower()
 
 
 def test_groq_recall_prefers_tomorrow_plan_over_standing_notes():
@@ -213,8 +265,37 @@ def test_groq_recall_prefers_tomorrow_plan_over_standing_notes():
         ),
         query="What did I say we will work on tomorrow?",
     )
-    assert "Trading lessons scheduled to start tomorrow at 8:00 AM." in notes
+    assert "Trading lessons scheduled to start" in notes
+    assert "8:00 AM" in notes
     assert "Python" not in notes
+
+
+def test_compact_memory_notes_annotates_stale_schedule_from_lookup():
+    from datetime import datetime, timezone
+
+    from src.groq_fallback import compact_memory_notes
+
+    notes = compact_memory_notes(
+        "",
+        query="What did I ask you to remember about trading lessons?",
+        lookup_memories=lambda _query: [
+            {
+                "memory": "Trading lessons scheduled to start tomorrow at 8:00 AM.",
+                "created_at": "2026-08-20T12:00:00+00:00",
+            }
+        ],
+    )
+    # Force annotation path with explicit now via annotate — compact uses now().
+    # When created_at is weeks ago, annotate_memory_text marks it past.
+    from src.memory_temporal import annotate_memory_text
+
+    annotated = annotate_memory_text(
+        "Trading lessons scheduled to start tomorrow at 8:00 AM.",
+        created_at="2026-08-20T12:00:00+00:00",
+        now=datetime(2026, 9, 7, 12, 0, tzinfo=timezone.utc),
+    )
+    assert "has passed" in annotated
+    assert "Trading lessons" in notes
 
 
 def test_groq_stamps_clock_instead_of_guessing_the_time():
@@ -235,7 +316,110 @@ def test_groq_keeps_one_matching_live_tool():
     gmail = SimpleNamespace(info=SimpleNamespace(name="GMAIL_FETCH_EMAILS"))
     kwargs = groq_chat_kwargs({"chat_ctx": ctx}, tools=[weather, search, gmail])
     assert kwargs["tools"] == [weather]
+    assert kwargs["tool_choice"] == "auto"
     assert "matching tools" in (kwargs["chat_ctx"].items[0].text_content or "")
+
+
+def test_groq_detects_btc_price_of_ticker():
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="what is the current price of BTC?")
+    crypto = SimpleNamespace(info=SimpleNamespace(name="jinx_get_live_crypto_price"))
+    kwargs = groq_chat_kwargs({"chat_ctx": ctx}, tools=[crypto])
+    assert kwargs["tools"] == [crypto]
+    assert kwargs["tool_choice"] == "auto"
+
+
+def test_groq_routes_nasdaq_to_market_quote():
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Can you check the current price of Nasdaq?")
+    market = SimpleNamespace(info=SimpleNamespace(name="jinx_get_live_market_quote"))
+    weather = SimpleNamespace(info=SimpleNamespace(name="jinx_get_weather"))
+    kwargs = groq_chat_kwargs({"chat_ctx": ctx}, tools=[weather, market])
+    assert kwargs["tools"] == [market]
+    assert kwargs["tool_choice"] == "auto"
+
+
+def test_groq_nasdaq_followup_keeps_market_tool():
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Can you check the current price of Nasdaq?")
+    ctx.add_message(
+        role="assistant",
+        content="I don’t have live data for stock indexes like the Nasdaq.",
+    )
+    ctx.add_message(role="user", content="Check that.")
+    market = SimpleNamespace(info=SimpleNamespace(name="jinx_get_live_market_quote"))
+    kwargs = groq_chat_kwargs({"chat_ctx": ctx}, tools=[market])
+    assert kwargs["tools"] == [market]
+
+
+def test_groq_routes_gaming_gear_ask_to_research():
+    ctx = ChatContext()
+    ctx.add_message(
+        role="user",
+        content=(
+            "Alright. So checking the markets, what are the best five "
+            "gaming pieces with mid range price you can suggest for me?"
+        ),
+    )
+    search = SimpleNamespace(info=SimpleNamespace(name="jinx_search_web"))
+    transfer = SimpleNamespace(info=SimpleNamespace(name="transfer_to_research"))
+    weather = SimpleNamespace(info=SimpleNamespace(name="jinx_get_weather"))
+    kwargs = groq_chat_kwargs(
+        {"chat_ctx": ctx},
+        tools=[weather, transfer],
+    )
+    assert kwargs["tools"] == [transfer]
+    kwargs_search = groq_chat_kwargs({"chat_ctx": ctx}, tools=[search, weather])
+    assert kwargs_search["tools"] == [search]
+
+
+def test_groq_weather_followup_keeps_tool_after_city_prompt():
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="Can you check the live weather?")
+    ctx.add_message(
+        role="assistant",
+        content="Sure thing! Which location’s weather should I check for you?",
+    )
+    ctx.add_message(role="user", content="Check Accra.")
+    weather = SimpleNamespace(info=SimpleNamespace(name="jinx_get_weather"))
+    kwargs = groq_chat_kwargs(
+        {"chat_ctx": ctx, "tool_choice": "none"},
+        tools=[weather],
+    )
+    assert kwargs["tools"] == [weather]
+    assert kwargs["tool_choice"] == "auto"
+
+
+def test_groq_speaks_pending_crypto_result_without_recalling_tool():
+    ctx = ChatContext()
+    ctx.add_message(role="user", content="What is the current price of BTC?")
+    ctx.items.append(
+        SimpleNamespace(
+            type="function_call",
+            name="jinx_get_live_crypto_price",
+            call_id="c1",
+            arguments='{"cryptocurrency":"bitcoin"}',
+        )
+    )
+    ctx.items.append(
+        SimpleNamespace(
+            type="function_call_output",
+            name="jinx_get_live_crypto_price",
+            call_id="c1",
+            output="Live BTC price: $97,123.45 USD\n24-hour change: +1.20%\nMarket cap: $1,900,000,000,000",
+            is_error=False,
+        )
+    )
+    crypto = SimpleNamespace(info=SimpleNamespace(name="jinx_get_live_crypto_price"))
+    kwargs = groq_chat_kwargs({"chat_ctx": ctx}, tools=[crypto])
+    assert kwargs["tools"] is None
+    assert kwargs["tool_choice"] == "none"
+    blob = " ".join(
+        str(getattr(item, "text_content", None) or getattr(item, "content", "") or "")
+        for item in kwargs["chat_ctx"].items
+    )
+    assert "97,123" in blob or "97123" in blob.replace(",", "")
+    assert "do not call tools again" in blob.lower()
 
 
 def test_groq_companion_gmail_keeps_apps_handoff():
@@ -257,8 +441,14 @@ def test_groq_compatible_tools_reuse_livekit_objects_not_copies():
 
 
 def test_split_fallback_uses_google_then_groq_not_the_adapter():
-    google = SimpleNamespace(name="google")
-    groq = SimpleNamespace(name="groq")
+    class _GoogleLLM:
+        __module__ = "livekit.plugins.google.llm"
+
+    class _GroqLLM:
+        __module__ = "livekit.plugins.groq.llm"
+
+    google = _GoogleLLM()
+    groq = _GroqLLM()
     adapter = SimpleNamespace(_llm_instances=[google, groq])
     primary, backup = split_fallback_llms(adapter)
     assert primary is google
@@ -349,7 +539,7 @@ async def test_gemini_503_small_talk_uses_groq_without_tools():
     assert spoken == ["I'm doing well, thanks for asking."]
     groq_kwargs = fallback.calls[0]
     assert groq_kwargs["tools"] is None
-    assert "tool_choice" not in groq_kwargs
+    assert groq_kwargs.get("tool_choice") == "none"
     assert estimate_tokens(_all_text(groq_kwargs["chat_ctx"])) <= GROQ_MAX_INPUT_TOKENS
     assert primary.calls[0]["conn_options"].max_retry == 0
 

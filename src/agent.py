@@ -32,7 +32,23 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 # Load env before modules that read COMPOSIO_* / provider keys at import time.
-load_dotenv(_PROJECT_ROOT / ".env.local")
+# override=True so an empty shell GROQ_API_KEY cannot block .env.local.
+load_dotenv(_PROJECT_ROOT / ".env.local", override=True)
+
+
+def _configure_local_runtime() -> None:
+    """Keep OTLP export from blocking TTS when Cloud telemetry is slow."""
+
+    if os.getenv("JINX_DISABLE_OTEL", "true").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        os.environ.setdefault("OTEL_SDK_DISABLED", "true")
+
+
+_configure_local_runtime()
 
 from livekit.agents import (  # noqa: E402
     AgentServer,
@@ -47,9 +63,23 @@ from livekit.agents import (  # noqa: E402
 from livekit.agents.tokenize.basic import split_words  # noqa: E402
 from livekit.plugins import ai_coustics, deepgram, google  # noqa: E402
 
+# Groq's plugin registers OpenAI on import. That must happen on the main
+# thread; lazy imports inside a job runner raise and mute Gemini failover.
+try:
+    from livekit.plugins import groq as _groq_plugin  # noqa: E402, F401
+except Exception:
+    _groq_plugin = None  # noqa: N816 — optional plugin probe only
+
 from src.agents import CompanionAgent  # noqa: E402
 from src.agents.context import build_memory_context  # noqa: E402
-from src.apps_status import connected_apps_context  # noqa: E402
+from src.activity_feed import (  # noqa: E402
+    bind_room,
+    clear_room,
+    publish_chat,
+    publish_tools_finished,
+    publish_tools_started,
+)
+from src.apps_status import connected_apps_context_live  # noqa: E402
 from src.capabilities.apply import bootstrap_capabilities  # noqa: E402
 from src.capabilities.bridge import attach_capability_bridge  # noqa: E402
 from src.capabilities.catalog import capabilities_session_note  # noqa: E402
@@ -69,6 +99,7 @@ from src.observability import SessionObserver  # noqa: E402
 from src.persona import JINX_INSTRUCTIONS  # noqa: E402
 from src.proactive import ReminderManager  # noqa: E402
 from src.safety import ActionGate  # noqa: E402
+from src.session.registry import bind_live_session, clear_live_session  # noqa: E402
 from src.standing import ensure_standing_memories  # noqa: E402
 from src.storage import current_user_id, run_db, set_current_user  # noqa: E402
 from src.storage.db import ephemeral_storage_warning  # noqa: E402
@@ -76,6 +107,7 @@ from src.tasks import TaskManager  # noqa: E402
 from src.tasks.resume import resume_background_work  # noqa: E402
 from src.thinking import live_voice_thinking_config  # noqa: E402
 from src.voice import build_expressive_options, build_tts  # noqa: E402
+from src.groq_fallback import build_groq_llm  # noqa: E402
 
 # Backward-compatible alias used by existing tests and imports.
 DefaultAgent = CompanionAgent
@@ -89,17 +121,27 @@ PARTICIPANT_WAIT_SECONDS = 5.0
 # Gemini Live or native audio — STT/TTS stay on Deepgram (see src/voice.py).
 # https://docs.livekit.io/agents/models/llm/gemini/
 # 3.7 504s in live voice and starves TTS. 3.5 is the speaking model;
-# 3.7 is backup if 3.5 fails. Not Groq — that model cannot share Gemini's
-# tools, memory, or time/weather path.
+# 3.7 is backup if 3.5 fails. Groq is a last-resort tertiary when
+# GROQ_API_KEY is set (Gemini free-tier 429 must not mute the session).
 # Do not default to LiveKit Inference openai/gpt-4o-mini — that quota is
 # empty (inference_quota_exceeded) and mutes the session.
 PRIMARY_LLM_MODEL = "gemini-3.5-flash"
 DEFAULT_FALLBACK_LLM_MODEL = "gemini-3.7-flash"
+# Free-tier / local testing: set JINX_LLM_PRIMARY_MODEL=gemini-2.0-flash and
+# JINX_LLM_FALLBACK_MODEL= (empty) in .env.local to conserve quota.
 # Google rejects deadlines under 10s. Stay at that floor so a stuck 3.7
 # flash request fails over instead of sitting silent for 15s.
 LLM_ATTEMPT_TIMEOUT_SECONDS = 10.0
 
 server = AgentServer()
+
+
+@server.once("worker_started")
+def _start_local_api() -> None:
+    """Expose settings/tasks APIs before the first voice room connects."""
+
+    loop = asyncio.get_event_loop()
+    asyncio.run_coroutine_threadsafe(start_local_dashboard(), loop)
 
 
 def _google_model_name(raw: str) -> str:
@@ -116,8 +158,17 @@ def _is_google_model(raw: str) -> bool:
     return name.startswith("gemini") or name.startswith("google/")
 
 
+def _resolve_primary_model() -> str:
+    """Explicit env wins; default stays gemini-3.5-flash for production voice."""
+
+    explicit = os.getenv("JINX_LLM_PRIMARY_MODEL", "").strip()
+    if explicit:
+        return _google_model_name(explicit)
+    return PRIMARY_LLM_MODEL
+
+
 def _resolve_fallback_model() -> str:
-    """Gemini 3.7 by default. Explicit env wins. Groq is not used."""
+    """Gemini 3.7 by default. Explicit env wins (including empty to disable)."""
 
     explicit = os.getenv("JINX_LLM_FALLBACK_MODEL")
     if explicit is not None:
@@ -125,17 +176,22 @@ def _resolve_fallback_model() -> str:
     return DEFAULT_FALLBACK_LLM_MODEL
 
 
+def _build_google_llm(model: str) -> llm.LLM:
+    thinking = live_voice_thinking_config(model)
+    kwargs: dict[str, Any] = {"model": _google_model_name(model)}
+    if thinking is not None:
+        kwargs["thinking_config"] = thinking
+    return google.LLM(**kwargs)
+
+
 def _build_fallback_llm(model: str) -> llm.LLM | None:
-    """Gemini 3.7 backup if 3.5 fails. Do not attach Groq."""
+    """Gemini / Inference backup if primary fails."""
 
     name = model.strip()
     if not name:
         return None
     if _is_google_model(name):
-        return google.LLM(
-            model=_google_model_name(name),
-            thinking_config=live_voice_thinking_config(),
-        )
+        return _build_google_llm(name)
     try:
         # Agent Fallback Adapter + LiveKit Inference LLM
         # https://docs.livekit.io/agents/logic/fallback-strategies/
@@ -148,33 +204,63 @@ def _build_fallback_llm(model: str) -> llm.LLM | None:
         return None
 
 
+def _build_groq_llm() -> llm.LLM | None:
+    """Last-resort voice LLM when Gemini is quota-exhausted."""
+
+    return build_groq_llm()
+
+
 def build_llm() -> llm.LLM:
     """
-    Gemini 3.5 Flash, with Gemini 3.7 Flash if 3.5 fails.
+    Gemini primary, optional Gemini/Inference secondary, optional Groq tertiary.
 
-    Partial speech is not retried on another model (that stitched sentences).
-    Set JINX_LLM_FALLBACK_MODEL to an empty string to disable this.
+    Set JINX_LLM_PREFER_GROQ=true to put Groq first (use when Gemini free-tier
+    quota is exhausted so the session still speaks).
     https://docs.livekit.io/agents/models/llm/gemini/
+    https://docs.livekit.io/agents/models/llm/groq/
     """
 
-    primary = google.LLM(
-        model=PRIMARY_LLM_MODEL,
-        thinking_config=live_voice_thinking_config(),
-    )
+    prefer_groq = os.getenv("JINX_LLM_PREFER_GROQ", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    groq_llm = _build_groq_llm()
+    if prefer_groq and groq_llm is None:
+        logger.error(
+            "[Jinx LLM] JINX_LLM_PREFER_GROQ=true but Groq LLM could not be built "
+            "(need JINX_USE_GROQ=true and a working GROQ_API_KEY / groq plugin)"
+        )
+
+    models: list[llm.LLM] = []
+    if prefer_groq and groq_llm is not None:
+        models.append(groq_llm)
+
+    primary_model = _resolve_primary_model()
+    models.append(_build_google_llm(primary_model))
 
     fallback_model = _resolve_fallback_model()
     fallback = _build_fallback_llm(fallback_model)
-    if fallback is None:
-        return primary
+    if fallback is not None:
+        models.append(fallback)
+
+    if groq_llm is not None and groq_llm not in models:
+        models.append(groq_llm)
+
+    if len(models) == 1:
+        return models[0]
 
     logger.info(
-        "LLM primary=%s fallback=%s (%s)",
-        PRIMARY_LLM_MODEL,
-        getattr(fallback, "model", fallback_model),
-        type(fallback).__module__,
+        "LLM chain=%s prefer_groq=%s",
+        [
+            f"{getattr(m, 'model', type(m).__name__)}@{type(m).__module__}"
+            for m in models
+        ],
+        prefer_groq,
     )
     return llm.FallbackAdapter(
-        [primary, fallback],
+        models,
         attempt_timeout=LLM_ATTEMPT_TIMEOUT_SECONDS,
         retry_on_chunk_sent=False,
     )
@@ -235,7 +321,24 @@ async def on_session_end(ctx: JobContext) -> None:
 # (2s), then resumed. Keep interruptions on. Require one STT word so "Stop."
 # still cuts in, while empty echo does not. Do not require two words.
 # https://docs.livekit.io/agents/logic/turns/tuning/
-INTERRUPTION_MIN_DURATION_S = 0.5
+def _float_env(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _truthy_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    return raw.lower() not in {"0", "false", "no", "off"}
+
+
+INTERRUPTION_MIN_DURATION_S = _float_env("JINX_INTERRUPTION_MIN_DURATION", 0.85)
 INTERRUPTION_MIN_WORDS = 1
 
 
@@ -263,7 +366,7 @@ def build_turn_handling() -> TurnHandlingOptions:
     """
 
     return TurnHandlingOptions(
-        turn_detection=inference.TurnDetector(),
+        turn_detection="stt",
         endpointing={
             "mode": "dynamic",
             "min_delay": 0.5,
@@ -274,11 +377,26 @@ def build_turn_handling() -> TurnHandlingOptions:
             "min_duration": INTERRUPTION_MIN_DURATION_S,
             "min_words": INTERRUPTION_MIN_WORDS,
             "resume_false_interruption": True,
+            "false_interruption_timeout": 1.5,
         },
         preemptive_generation={
             "enabled": True,
             "preemptive_tts": False,
         },
+    )
+
+
+def build_room_options() -> room_io.RoomOptions:
+    """Optional ai-coustics AEC. Off by default — warmup pauses speech at turn start."""
+
+    if not _truthy_env("JINX_AUDIO_ENHANCEMENT", default=False):
+        return room_io.RoomOptions()
+    return room_io.RoomOptions(
+        audio_input=room_io.AudioInputOptions(
+            noise_cancellation=ai_coustics.audio_enhancement(
+                model=ai_coustics.EnhancerModel.QUAIL_VF_S,
+            ),
+        ),
     )
 
 
@@ -306,15 +424,21 @@ async def entrypoint(ctx: JobContext) -> None:
     except Exception:
         logger.warning("[Jinx Capabilities] bootstrap failed", exc_info=True)
 
+    apps_note = await connected_apps_context_live()
     memory_context = (
         build_memory_context(important_memories, inferred_count)
-        + connected_apps_context()
+        + apps_note
         + capabilities_session_note()
     )
 
     action_gate = ActionGate()
     task_manager = TaskManager(resume=resume_background_work)
     reminder_manager = ReminderManager()
+    bind_live_session(
+        action_gate=action_gate,
+        task_manager=task_manager,
+        reminder_manager=reminder_manager,
+    )
     leftover = MemoryCapture(persist=False)
     leftover_count = leftover.recover_turns()
     capture = MemoryCapture()
@@ -327,7 +451,7 @@ async def entrypoint(ctx: JobContext) -> None:
         llm=build_llm(),
         tts=build_tts(),
         turn_handling=build_turn_handling(),
-        vad=inference.VAD(),
+        vad=None,
         # Deepgram Andromeda is the default voice. Expressive markup only
         # applies when Cartesia (or another Inference TTS) is primary.
         expressive=build_expressive_options(),
@@ -337,16 +461,35 @@ async def entrypoint(ctx: JobContext) -> None:
 
     capture.bind_session(session)
     observer = SessionObserver.attach(session)
+    bind_room(ctx.room)
 
     @session.on("conversation_item_added")
     def _on_conversation_item(event: Any) -> None:
         try:
-            turn = turn_from_conversation_item(getattr(event, "item", None))
-            if turn is None:
+            item = getattr(event, "item", None)
+            turn = turn_from_conversation_item(item)
+            if turn is not None:
+                capture.note_turn(*turn)
+            kind = str(getattr(item, "type", "") or "")
+            if kind == "function_call":
+                asyncio.create_task(publish_tools_started([item]))
                 return
-            capture.note_turn(*turn)
+            role = getattr(item, "role", None)
+            text = getattr(item, "text_content", None) or ""
+            if role in ("user", "assistant") and str(text).strip():
+                asyncio.create_task(publish_chat(role=str(role), text=str(text)))
         except Exception:
             logger.debug("Ignored conversation item", exc_info=True)
+
+    @session.on("function_tools_executed")
+    def _on_function_tools_executed(event: Any) -> None:
+        try:
+            calls = list(getattr(event, "function_calls", None) or [])
+            outputs = list(getattr(event, "function_call_outputs", None) or [])
+            if calls:
+                asyncio.create_task(publish_tools_finished(calls, outputs))
+        except Exception:
+            logger.debug("Ignored function tools event", exc_info=True)
 
     # Extraction runs after the call, so it never delays a reply.
     async def _session_cleanup() -> None:
@@ -370,6 +513,9 @@ async def entrypoint(ctx: JobContext) -> None:
             await task_manager.shutdown()
         except Exception:
             logger.warning("Background task shutdown failed", exc_info=True)
+
+        clear_live_session()
+        clear_room()
 
         try:
             await capture.flush()
@@ -430,13 +576,7 @@ async def entrypoint(ctx: JobContext) -> None:
             greet_on_enter=True,
         ),
         room=ctx.room,
-        room_options=room_io.RoomOptions(
-            audio_input=room_io.AudioInputOptions(
-                noise_cancellation=ai_coustics.audio_enhancement(
-                    model=ai_coustics.EnhancerModel.QUAIL_VF_S,
-                ),
-            ),
-        ),
+        room_options=build_room_options(),
     )
 
     try:
@@ -455,9 +595,9 @@ async def entrypoint(ctx: JobContext) -> None:
     try:
         dash_url = await start_local_dashboard()
         if dash_url:
-            logger.info("[Jinx] Capability dashboard: %s", dash_url)
+            logger.debug("[Jinx API] ready at %s", dash_url)
     except Exception:
-        logger.warning("[Jinx Capabilities] dashboard failed to start", exc_info=True)
+        logger.warning("[Jinx API] failed to start", exc_info=True)
 
 
 if __name__ == "__main__":

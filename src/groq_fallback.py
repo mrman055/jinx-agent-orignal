@@ -19,7 +19,13 @@ from src.chat_window import spoken_turn_count, trim_chat_context
 GROQ_MAX_SPOKEN_TURNS = 4
 GROQ_MAX_INPUT_TOKENS = 1500
 GROQ_MAX_TOOLS = 4
-GROQ_APP_PREFIXES = ("gmail_", "spotify_", "whatsapp_")
+GROQ_APP_PREFIXES = (
+    "gmail_",
+    "spotify_",
+    "whatsapp_",
+    "googlecalendar_",
+    "googledrive_",
+)
 GROQ_HANDOFF_NAMES = frozenset(
     {"transfer_to_apps", "transfer_to_research", "transfer_to_companion"}
 )
@@ -28,6 +34,8 @@ GROQ_LOCAL_TOOL_BY_KIND = {
     "weather": "jinx_get_weather",
     "web": "jinx_search_web",
     "crypto": "jinx_get_live_crypto_price",
+    "market": "jinx_get_live_market_quote",
+    "capability": "jinx_capability_status",
 }
 GROQ_BLOCKED_KINDS = frozenset({"computer", "device", "reminder"})
 GROQ_SLIM_INSTRUCTIONS = (
@@ -42,6 +50,10 @@ GROQ_NO_TOOLS_NOTE = (
     " You have no tools this turn. Answer in speech only. Do not call tools."
 )
 GROQ_MAX_MEMORY_CHARS = 400
+GROQ_STATUS_NOTE = (
+    " For PC or Home Assistant readiness, call jinx_capability_status. "
+    "For Calendar/Gmail/Spotify access, transfer_to_apps. Do not invent a denial."
+)
 _RECALL_MARKERS = (
     "remember",
     "recall",
@@ -91,6 +103,53 @@ GROQ_MEMORY_NOTE = (
 )
 
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+
+def build_groq_llm() -> Any | None:
+    """Optional last-resort voice LLM. Off unless JINX_USE_GROQ=true."""
+
+    import logging
+    import os
+
+    log = logging.getLogger("agent-Jinx_3932")
+    enabled = os.getenv("JINX_USE_GROQ", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if not enabled:
+        return None
+    if not os.getenv("GROQ_API_KEY", "").strip():
+        log.warning("[Jinx LLM] JINX_USE_GROQ is on but GROQ_API_KEY is empty")
+        return None
+    try:
+        from livekit.plugins import groq
+    except RuntimeError as exc:
+        # Job runners are not the main thread; agent.py must import groq first.
+        log.warning(
+            "[Jinx LLM] livekit.plugins.groq import failed (%s). "
+            "Import groq on the main thread before the job starts.",
+            exc,
+        )
+        return None
+    except Exception:
+        log.warning("[Jinx LLM] livekit.plugins.groq import failed", exc_info=True)
+        return None
+
+    model = os.getenv("JINX_GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
+    if model.startswith("groq/"):
+        model = model.split("/", 1)[1]
+    try:
+        instance = groq.LLM(model=model)
+    except Exception:
+        log.warning("[Jinx LLM] groq.LLM(%s) failed", model, exc_info=True)
+        return None
+    log.info("[Jinx LLM] Groq ready model=%s module=%s", model, type(instance).__module__)
+    return instance
+
+
 def estimate_tokens(text: str) -> int:
     """Cheap char heuristic (~4 characters per token)."""
 
@@ -115,7 +174,7 @@ def _is_spoken(item: object) -> bool:
 
 
 def slim_chat_for_groq(chat_ctx: object | None) -> ChatContext:
-    """Copy a short, tool-free prompt. Does not mutate the Gemini context."""
+    """Copy a short prompt. Does not mutate the Gemini context."""
 
     slim = ChatContext()
     slim.add_message(role="system", content=GROQ_SLIM_INSTRUCTIONS)
@@ -134,6 +193,35 @@ def slim_chat_for_groq(chat_ctx: object | None) -> ChatContext:
     trim_chat_context(slim, max_spoken=GROQ_MAX_SPOKEN_TURNS)
     _fit_token_budget(slim)
     return slim
+
+
+def _pending_tool_results(chat_ctx: object | None) -> list[tuple[str, str]]:
+    """Latest unanswered tool outputs (name, text), newest last."""
+
+    if chat_ctx is None:
+        return []
+    results: list[tuple[str, str]] = []
+    saw_output = False
+    for item in reversed(list(getattr(chat_ctx, "items", []) or [])):
+        kind = str(getattr(item, "type", "") or "")
+        if kind == "function_call_output":
+            saw_output = True
+            name = str(getattr(item, "name", "") or "tool")
+            text = str(getattr(item, "output", "") or "").strip()
+            if text:
+                results.append((name, text))
+            continue
+        if kind == "function_call" and saw_output:
+            continue
+        role = str(getattr(item, "role", "") or "")
+        if role in {"user", "assistant"}:
+            if not saw_output:
+                return []
+            break
+        if saw_output:
+            break
+    results.reverse()
+    return results[-3:]
 
 
 def _fit_token_budget(chat_ctx: ChatContext) -> None:
@@ -169,12 +257,15 @@ def _stamp_groq_system(
     has_tools: bool,
     memory_notes: str = "",
     clock_note: str = "",
+    status_hint: bool = False,
 ) -> None:
     if not chat_ctx.items:
         return
     note = GROQ_WITH_TOOLS_NOTE if has_tools else GROQ_NO_TOOLS_NOTE
     if memory_notes:
         note += GROQ_MEMORY_NOTE
+    if status_hint and has_tools:
+        note += GROQ_STATUS_NOTE
     facts = ""
     clock = f" {clock_note}" if clock_note else ""
     chat_ctx.items[0].content = [GROQ_SLIM_INSTRUCTIONS + note + facts + clock]
@@ -194,11 +285,16 @@ def compact_memory_notes(
 ) -> str:
     """A short fact list Groq can speak from. Not the full Gemini prompt."""
 
+    from src.memory_temporal import annotate_memory_record, annotate_memory_text
+
     facts: list[str] = []
     seen: set[str] = set()
 
-    def _add(raw: str) -> None:
-        fact = str(raw or "").split("(category:")[0].strip().strip("- ").strip()
+    def _add(raw: str, *, created_at: Any = None) -> None:
+        fact = annotate_memory_text(
+            str(raw or "").split("(category:")[0].strip().strip("- ").strip(),
+            created_at=created_at,
+        )
         key = fact.lower()
         if not fact or key in seen:
             return
@@ -223,9 +319,12 @@ def compact_memory_notes(
             hits = []
         for item in hits:
             if isinstance(item, dict):
-                _add(str(item.get("memory") or ""))
+                _add(
+                    str(item.get("memory") or ""),
+                    created_at=item.get("created_at") or item.get("updated_at"),
+                )
             else:
-                _add(str(item))
+                _add(annotate_memory_record(str(item)))
 
     if query:
         words = {
@@ -254,7 +353,21 @@ def compact_memory_notes(
 
 def looks_like_schedule_question(text: str) -> bool:
     lowered = " ".join(str(text or "").lower().split())
-    if "tomorrow" not in lowered:
+    has_schedule = any(
+        marker in lowered
+        for marker in (
+            "tomorrow",
+            "today",
+            "next week",
+            "lesson",
+            "remind",
+            "keep in mind",
+            "scheduled",
+            "plan we",
+            "we are doing",
+        )
+    )
+    if not has_schedule:
         return False
     return any(
         marker in lowered
@@ -266,6 +379,8 @@ def looks_like_schedule_question(text: str) -> bool:
             "work",
             "asked",
             "recall",
+            "did i",
+            "do you",
         )
     )
 
@@ -274,8 +389,9 @@ def canned_schedule_reply(
     utterance: str,
     *,
     lookup_memories: Any | None = None,
+    now: Any | None = None,
 ) -> str | None:
-    """Speak a saved tomorrow plan. Groq must not invent one."""
+    """Speak a saved schedule plan without treating past dates as still upcoming."""
 
     if not looks_like_schedule_question(utterance):
         return None
@@ -286,7 +402,15 @@ def canned_schedule_reply(
         hits = list(lookup("tomorrow") or [])
     except Exception:
         hits = []
-    facts: list[str] = []
+    if not hits:
+        try:
+            hits = list(lookup(str(utterance or "")) or [])
+        except Exception:
+            hits = []
+
+    from src.memory_temporal import is_schedule_like, schedule_spoken_reply
+
+    ranked: list[Any] = []
     seen: set[str] = set()
     for item in hits:
         raw = item.get("memory") if isinstance(item, dict) else item
@@ -295,11 +419,13 @@ def canned_schedule_reply(
         if not fact or key in seen:
             continue
         seen.add(key)
-        facts.append(fact)
-    ranked = [fact for fact in facts if "tomorrow" in fact.lower()] or facts
+        ranked.append(item if isinstance(item, dict) else {"memory": fact})
+    ranked = [item for item in ranked if is_schedule_like(
+        str(item.get("memory") if isinstance(item, dict) else item)
+    )] or ranked
     if not ranked:
         return None
-    return f"{ranked[0].rstrip('.')}."
+    return schedule_spoken_reply(ranked[0], now=now)
 
 
 def _tool_name(tool: object) -> str:
@@ -330,20 +456,56 @@ def groq_ok_for_turn(
 
     if tool_followup:
         return False
-    if _app_kind(utterance):
-        return False
     kind = _live_kind(utterance)
     if kind in GROQ_BLOCKED_KINDS:
         return False
     if kind == "time":
         return True
+    if kind == "capability":
+        return bool(groq_compatible_tools(tools, utterance=utterance))
     if kind in GROQ_LOCAL_TOOL_BY_KIND:
+        return bool(groq_compatible_tools(tools, utterance=utterance))
+    if _app_kind(utterance):
         return bool(groq_compatible_tools(tools, utterance=utterance))
     return True
 
 
+def _capability_status_ask(utterance: str) -> bool:
+    lowered = " ".join(str(utterance or "").lower().split())
+    if not lowered:
+        return False
+    if "capability" in lowered or "home assistant" in lowered:
+        return True
+    accessish = any(
+        phrase in lowered
+        for phrase in (
+            "access to my pc",
+            "access to my computer",
+            "access to the pc",
+            "access to the computer",
+            "control my pc",
+            "control my computer",
+            "use my pc",
+            "use my computer",
+            "pc access",
+            "computer access",
+            "can you use my pc",
+            "can you use my computer",
+            "do you have access",
+        )
+    )
+    if accessish and any(word in lowered for word in ("pc", "computer", "folder", "file")):
+        return True
+    if accessish and "calendar" not in lowered and "gmail" not in lowered:
+        # "do you have access" alone — prefer capability check over denial
+        return "spotify" not in lowered and "whatsapp" not in lowered
+    return False
+
+
 def _live_kind(utterance: str) -> str | None:
     lowered = " ".join(str(utterance or "").lower().split())
+    if _capability_status_ask(utterance):
+        return "capability"
     if any(
         word in lowered
         for word in (
@@ -356,9 +518,39 @@ def _live_kind(utterance: str) -> str | None:
     ):
         return "weather"
     if any(
-        word in lowered for word in ("bitcoin", "ethereum", "crypto price", "btc price")
+        word in lowered
+        for word in (
+            "bitcoin",
+            "ethereum",
+            "crypto",
+            "btc",
+            "eth",
+            "solana",
+            "dogecoin",
+            "doge",
+        )
     ):
         return "crypto"
+    if any(
+        word in lowered
+        for word in (
+            "nasdaq",
+            "s&p",
+            "s & p",
+            "sp500",
+            "s&p 500",
+            "s and p",
+            "dow jones",
+            "djia",
+            "stock price",
+            "share price",
+            "stock index",
+            "market index",
+            "stock quote",
+            "index price",
+        )
+    ):
+        return "market"
     if any(
         word in lowered
         for word in (
@@ -384,6 +576,30 @@ def _live_kind(utterance: str) -> str | None:
             "on the internet",
             "the news",
             "latest news",
+            "research",
+            "look up",
+            "what should i buy",
+            "what should i get",
+            "recommend",
+            "suggest for me",
+            "suggest some",
+            "best five",
+            "best 5",
+            "top five",
+            "top 5",
+            "mid range",
+            "mid-range",
+            "midrange",
+            "gaming pc",
+            "gaming pcs",
+            "gaming piece",
+            "gaming pieces",
+            "gaming gear",
+            "gaming laptop",
+            "checking the market",
+            "check the market",
+            "checking the markets",
+            "check the markets",
         )
     ):
         return "web"
@@ -412,6 +628,11 @@ def _app_kind(utterance: str) -> str | None:
         return "gmail"
     if any(word in lowered for word in ("whatsapp", "whats app")):
         return "whatsapp"
+    if any(
+        word in lowered
+        for word in ("google calendar", "calendar", "gcal", "my schedule")
+    ):
+        return "googlecalendar"
     if any(word in lowered for word in ("spotify", "music", "song", "pause", "skip")):
         return "spotify"
     return None
@@ -434,7 +655,14 @@ def groq_compatible_tools(tools: Any, *, utterance: str = "") -> list[Any]:
         for tool in tools:
             if _tool_name(tool).lower() == wanted:
                 return [tool]
-        return []
+        if live == "capability":
+            return []
+        # Companion used to lack crypto; fall back to Research handoff.
+        return [
+            tool
+            for tool in tools
+            if _tool_name(tool).lower() == "transfer_to_research"
+        ][:1]
     composio: list[Any] = []
     handoffs: list[Any] = []
     for tool in tools:
@@ -458,16 +686,16 @@ def groq_compatible_tools(tools: Any, *, utterance: str = "") -> list[Any]:
 
         def _rank(tool: object) -> int:
             name = _tool_name(tool).upper()
-            if "FETCH" in name or "GET" in name:
+            if "FETCH" in name or "GET" in name or "FIND" in name or "LIST" in name:
                 return 0
-            if "SEND" in name:
+            if "SEND" in name or "CREATE" in name:
                 return 2
             return 1
 
         matching.sort(key=_rank)
         return matching[:GROQ_MAX_TOOLS]
 
-    if kind in {"gmail", "spotify", "whatsapp"}:
+    if kind in {"gmail", "spotify", "whatsapp", "googlecalendar"}:
         return [
             tool for tool in handoffs if _tool_name(tool).lower() == "transfer_to_apps"
         ][:1]
@@ -486,6 +714,53 @@ def _latest_user_text(chat_ctx: object | None) -> str:
     return ""
 
 
+def _tool_utterance(chat_ctx: object | None, utterance: str = "") -> str:
+    """Keep short follow-ups tied to the live ask (e.g. \"Check Accra.\")."""
+
+    latest = str(utterance or "").strip() or _latest_user_text(chat_ctx)
+    if _live_kind(latest):
+        return latest
+    if chat_ctx is None:
+        return latest
+    hints: list[str] = []
+    for item in reversed(list(getattr(chat_ctx, "items", []) or [])[-10:]):
+        role = str(getattr(item, "role", "") or "")
+        text = _item_text(item).strip()
+        if not text:
+            continue
+        if role == "assistant":
+            hints.append(text)
+            lowered = text.lower()
+            if _live_kind(text) or any(
+                marker in lowered
+                for marker in (
+                    "which location",
+                    "which city",
+                    "which area",
+                    "what city",
+                    "forecast for",
+                    "weather",
+                    "bitcoin",
+                    "btc",
+                    "crypto",
+                    "nasdaq",
+                    "s&p",
+                    "dow",
+                    "stock",
+                    "index",
+                    "yahoo finance",
+                    "market quote",
+                )
+            ):
+                break
+            continue
+        if role == "user" and text != latest and hints:
+            break
+    if not hints:
+        return latest
+    return f"{' '.join(reversed(hints))} {latest}".strip()
+
+
 def groq_chat_kwargs(
     chat_kwargs: dict[str, Any],
     *,
@@ -496,12 +771,11 @@ def groq_chat_kwargs(
     """Slim chat plus the Composio tools that match this turn."""
 
     kwargs = dict(chat_kwargs)
-    kwargs["chat_ctx"] = slim_chat_for_groq(kwargs.get("chat_ctx"))
+    original_ctx = kwargs.get("chat_ctx")
+    pending = _pending_tool_results(original_ctx)
+    kwargs["chat_ctx"] = slim_chat_for_groq(original_ctx)
     utterance = _latest_user_text(kwargs["chat_ctx"])
-    attached = groq_compatible_tools(
-        tools if tools is not None else kwargs.get("tools"),
-        utterance=utterance,
-    )
+    tool_ask = _tool_utterance(kwargs["chat_ctx"], utterance)
     extra = kwargs.get("extra_kwargs")
     if isinstance(extra, dict):
         kwargs["extra_kwargs"] = {
@@ -514,11 +788,51 @@ def groq_chat_kwargs(
         query=utterance,
         lookup_memories=lookup_memories,
     )
+
+    # After a tool ran, Groq must see the result and speak — not call again.
+    # slim_chat drops function_call_output, which caused crypto tool loops.
+    if pending:
+        blobs = []
+        for name, text in pending:
+            snippet = " ".join(str(text).split())
+            if len(snippet) > 500:
+                snippet = snippet[:497].rstrip() + "…"
+            blobs.append(f"{name}: {snippet}")
+        kwargs["chat_ctx"].add_message(
+            role="system",
+            content=(
+                "Live tool results are ready. Speak them naturally to Vander now. "
+                "Do not call tools again. Do not say you lack live data.\n"
+                + "\n".join(blobs)
+            ),
+        )
+        _stamp_groq_system(
+            kwargs["chat_ctx"],
+            has_tools=False,
+            memory_notes=notes,
+            clock_note="",
+            status_hint=False,
+        )
+        if notes:
+            kwargs["chat_ctx"].add_message(
+                role="system",
+                content=f"Persistent memory (this is true): {notes}",
+            )
+        _fit_token_budget(kwargs["chat_ctx"])
+        kwargs["tools"] = None
+        kwargs["tool_choice"] = "none"
+        return kwargs
+
+    attached = groq_compatible_tools(
+        tools if tools is not None else kwargs.get("tools"),
+        utterance=tool_ask,
+    )
     _stamp_groq_system(
         kwargs["chat_ctx"],
         has_tools=bool(attached),
         memory_notes=notes,
         clock_note=groq_clock_note(utterance),
+        status_hint=_capability_status_ask(utterance) or bool(_app_kind(utterance)),
     )
     if notes:
         kwargs["chat_ctx"].add_message(
@@ -528,10 +842,10 @@ def groq_chat_kwargs(
         _fit_token_budget(kwargs["chat_ctx"])
     if attached:
         kwargs["tools"] = attached
-        choice = kwargs.get("tool_choice")
-        if choice in {None, "none", ""}:
-            kwargs["tool_choice"] = "auto"
+        # auto (not required): required made gpt-oss re-call forever when
+        # follow-up turns lost tool outputs in the slim prompt.
+        kwargs["tool_choice"] = "auto"
         return kwargs
     kwargs["tools"] = None
-    kwargs.pop("tool_choice", None)
+    kwargs["tool_choice"] = "none"
     return kwargs
