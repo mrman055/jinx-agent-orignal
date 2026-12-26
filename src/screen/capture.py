@@ -256,9 +256,12 @@ def capture_screen(window_title: str = "", question: str = "") -> ScreenSnapshot
     path = folder / "latest.jpg"
     path.write_bytes(payload)
     app, title, rect = foreground_window()
+    asked = " ".join(str(question or "").lower().split())
     if matched_title:
         title = matched_title
         rect = asked_rect
+    elif any(word in asked for word in ("wallpaper", "desktop", "background")):
+        app, title, rect = "desktop", "wallpaper", bbox
     elif bbox:
         rect = bbox
     page_text = read_foreground_text()

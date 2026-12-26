@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from src.screen.capture import hide_own_windows
-from src.screen.draw_timing import pen_duration, sequential_advance
 from src.screen.lesson_card import (
     CARD_DRAW_SECONDS,
     FADE_SECONDS,
@@ -26,7 +25,10 @@ from src.screen.lesson_card import (
     layout_lesson_card,
     paint_lesson_card,
 )
-from src.screen.sketch import Point, Stroke, mark_strokes, stroke_length
+from src.screen.sketch import Point, Stroke, stroke_length
+from src.screen.visual_teaching.drawing_engine import DrawingEngine
+from src.screen.visual_teaching.lesson_board import LessonBoardEngine
+from src.screen.visual_teaching.stroke_animation import StrokeAnimationEngine
 from src.screen.units import (
     GLOW_PT,
     PEN_PT,
@@ -38,6 +40,7 @@ from src.screen.units import (
 logger = logging.getLogger("agent-Jinx_3932.screen")
 
 INK = "#3380FF"
+PEN_TIP = "#E23B32"
 STUDIO_INK = "#1C1E24"
 CARD_PAPER = "#FFFFFF"
 CARD_HEADER = "#FFFFFF"
@@ -69,6 +72,11 @@ POINTING_KINDS = {
     "label",
 }
 CARD_KINDS = {"card", "paper"}
+BOARD_KINDS = {"board"}
+PATH_KINDS = {"path", "sketch", "write", "hand"}
+_DRAW = DrawingEngine()
+_ANIM = StrokeAnimationEngine()
+_BOARD = LessonBoardEngine()
 
 _commands: queue.Queue[tuple[str, Any]] = queue.Queue()
 _overlay_thread: threading.Thread | None = None
@@ -237,6 +245,18 @@ def _normalize_marks(circles: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 mark["x2"] = int(item.get("x2"))
             if "y2" in item:
                 mark["y2"] = int(item.get("y2"))
+            if item.get("points"):
+                mark["points"] = [
+                    [float(point[0]), float(point[1])]
+                    for point in item.get("points") or []
+                    if isinstance(point, (list, tuple)) and len(point) >= 2
+                ]
+            if item.get("text"):
+                mark["text"] = str(item.get("text"))
+            if item.get("size"):
+                mark["size"] = float(item.get("size"))
+            if item.get("layer"):
+                mark["layer"] = str(item.get("layer"))
             marks.append(mark)
         except (TypeError, ValueError):
             continue
@@ -301,8 +321,10 @@ def _overlay_loop() -> None:
     screen_w = int(ctypes.windll.user32.GetSystemMetrics(0))
     screen_h = int(ctypes.windll.user32.GetSystemMetrics(1))
     canvas = LayeredCanvas(OVERLAY_TITLE, screen_w, screen_h)
+    board_canvas = LayeredCanvas("Jinx Lesson Board", screen_w, screen_h)
     hide_own_windows()
     canvas.hide()
+    board_canvas.hide()
     _ready.set()
 
     pen_px = max(1.0, points_to_px(PEN_PT))
@@ -345,13 +367,15 @@ def _overlay_loop() -> None:
             return 0.0, 0.0
 
     def _pointer(x: float, y: float) -> None:
-        canvas.create_oval(x - 7, y - 7, x + 7, y + 7, fill=INK, outline=INK)
+        canvas.create_oval(x - 5, y - 5, x + 5, y + 5, fill=PEN_TIP, outline=PEN_TIP)
+        board_canvas.create_oval(x - 5, y - 5, x + 5, y + 5, fill=PEN_TIP, outline=PEN_TIP)
 
-    def _line(points: Stroke, colour: str, glow: bool) -> None:
+    def _line(points: Stroke, colour: str, glow: bool, target: Any = None) -> None:
         if len(points) < 2:
             return
+        surface = target or canvas
         flat = [coord for point in points for coord in point]
-        canvas.create_line(
+        surface.create_line(
             flat,
             fill=colour,
             width=pen_px,
@@ -400,8 +424,73 @@ def _overlay_loop() -> None:
         paint_lesson_card(canvas, card, reveal)
         return card
 
+    def _map_board_point(point: Point, card: dict[str, Any] | None) -> Point:
+        if not card:
+            return point
+        origin_x = float(card.get("origin_x") or card["x"])
+        origin_y = float(card.get("origin_y") or card["y"])
+        scale = float(_BOARD.scale or 1.0)
+        return (
+            float(card["x"]) + (point[0] - origin_x) * scale,
+            float(card["y"]) + (point[1] - origin_y) * scale,
+        )
+
+    def _mark_strokes(mark: dict[str, Any], index: int, dx: int, dy: int, card: dict[str, Any] | None) -> list[Stroke]:
+        kind = str(mark.get("do") or "")
+        local_mark = dict(mark)
+        if kind == "point":
+            local_mark["radius"] = float(mark.get("radius") or ring_r)
+        strokes = _DRAW.strokes(local_mark, index)
+        placed: list[Stroke] = []
+        for stroke in strokes:
+            if kind in PATH_KINDS or str(mark.get("layer") or "") == "board":
+                placed.append([_map_board_point(point, card) for point in stroke])
+            else:
+                placed.append([(p[0] + dx, p[1] + dy) for p in stroke])
+        return placed
+
+    def _reveal_strokes(
+        strokes: list[Stroke],
+        kind: str,
+        colour: str,
+        glow: bool,
+        elapsed: float,
+        clock: float,
+        drawn: list[dict[str, Any]],
+        target: Any,
+        prev_end: Point | None,
+    ) -> tuple[float, Point | None, Point | None, bool]:
+        cursor_at: Point | None = None
+        for stroke in strokes:
+            if not stroke:
+                continue
+            if prev_end is not None:
+                lift = _ANIM.lift_seconds(prev_end, stroke[0])
+                local = elapsed - clock
+                if local < lift:
+                    if local > 0:
+                        cursor_at = _ANIM.lift_point(prev_end, stroke[0], local, lift)
+                    return clock + lift, cursor_at, prev_end, False
+                clock += lift
+            duration = _ANIM.duration(stroke)
+            local = elapsed - clock
+            if local <= 0:
+                return clock + _ANIM.advance(duration), None, prev_end, False
+            progress = _ANIM.progress(local, duration)
+            piece = _ANIM.prefix(stroke, local, duration)
+            _line(piece, colour, glow, target)
+            if piece:
+                drawn.append({"do": kind, "points": [[p[0], p[1]] for p in piece]})
+                cursor_at = piece[-1]
+            clock += _ANIM.advance(duration)
+            prev_end = stroke[-1]
+            if progress < 1:
+                return clock, cursor_at, prev_end, False
+        return clock, cursor_at, prev_end, True
+
     def _paint() -> None:
         canvas.delete("all")
+        board_canvas.delete("all")
         marks = list(state["marks"])
         if not marks and not state["visible"]:
             return
@@ -415,13 +504,28 @@ def _overlay_loop() -> None:
         published_strokes: list[dict[str, Any]] = []
         drawn: list[dict[str, Any]] = []
         card_state = None
+        board_state = None
         reveal = 1.0
         card_draw = any(str(mark.get("do") or "") in CARD_KINDS for mark in marks)
         if card_draw and drawing and state["finished_at"] is None:
             reveal = _card_reveal(elapsed)
         canvas.opacity = float(state.get("opacity") or 1.0) * reveal
+        board_canvas.opacity = float(state.get("opacity") or 1.0)
+        prev_end: Point | None = None
+        unfinished = False
+
+        board_mark = next((mark for mark in marks if str(mark.get("do") or "") in BOARD_KINDS), None)
+        if board_mark is not None:
+            board_state = _BOARD.layout(board_mark, (dx, dy))
+            title = str(board_state.get("title") or "")
+            board_state["title"] = ""
+            board_state["window_title"] = title.lower()[:60]
+            _BOARD.paint(board_canvas, board_state, 1.0)
+            board_state["title"] = title
 
         for index, mark in enumerate(marks):
+            if unfinished:
+                break
             kind = str(mark.get("do") or "")
             colour = mark.get("ink") or (STUDIO_INK if state["studio"] else INK)
             glow = colour != STUDIO_INK
@@ -435,13 +539,36 @@ def _overlay_loop() -> None:
                         cursor_at = (float(pen[0]), float(pen[1]))
                 published_strokes.append({"do": kind, "order": ["card"], "points": 0})
                 continue
-            local_mark = dict(mark)
-            if kind == "point":
-                local_mark["radius"] = float(mark.get("radius") or ring_r)
-            strokes = [
-                [(p[0] + dx, p[1] + dy) for p in stroke]
-                for stroke in mark_strokes(local_mark, index)
-            ]
+            if kind in BOARD_KINDS:
+                published_strokes.append({"do": kind, "order": ["board"], "points": 0})
+                if drawing and board_state is not None:
+                    if elapsed < clock + CARD_DRAW_SECONDS:
+                        unfinished = True
+                        break
+                    clock += CARD_DRAW_SECONDS
+                    title_strokes = _DRAW.hand.strokes(
+                        str(board_state.get("title") or ""),
+                        float(board_state["write_x"]),
+                        float(board_state["write_y"]),
+                        26.0,
+                    )
+                    clock, tip, prev_end, done = _reveal_strokes(
+                        title_strokes,
+                        "write",
+                        STUDIO_INK,
+                        False,
+                        elapsed,
+                        clock,
+                        drawn,
+                        board_canvas,
+                        prev_end,
+                    )
+                    if tip:
+                        cursor_at = tip
+                    if not done:
+                        unfinished = True
+                continue
+            strokes = _mark_strokes(mark, index, dx, dy, board_state)
             published_strokes.append(
                 {
                     "do": kind,
@@ -451,61 +578,81 @@ def _overlay_loop() -> None:
             )
             if not drawing:
                 continue
-            for stroke in strokes:
-                duration = pen_duration(stroke_length([stroke]))
-                local = elapsed - clock
-                if local <= 0:
-                    clock += sequential_advance(duration)
-                    continue
-                progress = 1.0 if local >= duration else local / duration
-                piece = _prefix(stroke, progress)
-                _line(piece, colour, glow)
-                if piece:
-                    drawn.append({"do": kind, "points": [[p[0], p[1]] for p in piece]})
-                    cursor_at = piece[-1]
-                clock += sequential_advance(duration)
-                if progress < 1:
-                    break
-            else:
-                if kind == "point":
-                    px = mark["x"] + dx
-                    py = mark["y"] + dy
-                    canvas.create_oval(
-                        px - dot_r, py - dot_r, px + dot_r, py + dot_r, fill=INK, outline=INK
-                    )
-                    drawn.append({"do": "dot", "x": px, "y": py, "radius": dot_r})
-                    if mark.get("label"):
-                        _pill(px + ring_r + 6, py, mark["label"], colour)
-                    cursor_at = (px, py)
-                elif mark.get("label") and kind not in CARD_KINDS:
-                    canvas.create_text(
-                        mark["x"] + dx,
-                        max(12, mark["y"] + dy - 14),
-                        text=mark["label"],
-                        fill=colour,
-                        anchor="w",
-                        font=("Segoe UI", 11, "bold"),
-                    )
-                continue
-            break
+            target = board_canvas if kind in PATH_KINDS or str(mark.get("layer") or "") == "board" else canvas
+            ink = STUDIO_INK if target is board_canvas else colour
+            clock, tip, prev_end, done = _reveal_strokes(
+                strokes,
+                kind,
+                ink,
+                target is canvas and glow,
+                elapsed,
+                clock,
+                drawn,
+                target,
+                prev_end,
+            )
+            if tip:
+                cursor_at = tip
+            if not done:
+                unfinished = True
+                break
+            if kind == "point":
+                px = mark["x"] + dx
+                py = mark["y"] + dy
+                canvas.create_oval(
+                    px - dot_r, py - dot_r, px + dot_r, py + dot_r, fill=INK, outline=INK
+                )
+                drawn.append({"do": "dot", "x": px, "y": py, "radius": dot_r})
+                if mark.get("label"):
+                    _pill(px + ring_r + 6, py, mark["label"], colour)
+                cursor_at = (px, py)
+            elif mark.get("label") and kind not in CARD_KINDS | BOARD_KINDS | PATH_KINDS:
+                canvas.create_text(
+                    mark["x"] + dx,
+                    max(12, mark["y"] + dy - 14),
+                    text=mark["label"],
+                    fill=colour,
+                    anchor="w",
+                    font=("Segoe UI", 11, "bold"),
+                )
 
-        card_only = bool(marks) and all(str(mark.get("do") or "") in CARD_KINDS for mark in marks)
-        if cursor_at is not None:
-            _pointer(*cursor_at)
+        if board_state is not None and state["finished_at"] is not None:
+            for mark_index, mark in enumerate(marks):
+                kind = str(mark.get("do") or "")
+                if kind not in PATH_KINDS and str(mark.get("layer") or "") != "board":
+                    continue
+                for stroke in _mark_strokes(mark, mark_index, dx, dy, board_state):
+                    _line(stroke, STUDIO_INK, False, board_canvas)
+                    drawn.append({"do": kind, "points": [[p[0], p[1]] for p in stroke]})
+
+        card_only = bool(marks) and all(
+            str(mark.get("do") or "") in CARD_KINDS | BOARD_KINDS for mark in marks
+        )
+        if cursor_at is not None and state["finished_at"] is None:
+            tip_canvas = board_canvas if board_state is not None and cursor_at[0] >= float(board_state["x"]) else canvas
+            tip_canvas.create_oval(
+                cursor_at[0] - 5,
+                cursor_at[1] - 5,
+                cursor_at[0] + 5,
+                cursor_at[1] + 5,
+                fill=PEN_TIP,
+                outline=PEN_TIP,
+            )
             state["buddy"] = cursor_at
-        elif state["visible"] and not card_only:
+        elif state["visible"] and not card_only and board_state is None:
             buddy = _real_cursor()
-            _pointer(*buddy)
+            canvas.create_oval(buddy[0] - 5, buddy[1] - 5, buddy[0] + 5, buddy[1] + 5, fill=PEN_TIP, outline=PEN_TIP)
             cursor_at = buddy
             state["buddy"] = buddy
 
+        published_card = board_state or card_state
         _publish(
             visible=True,
             marks=list(marks),
             cursor={"x": cursor_at[0], "y": cursor_at[1]} if cursor_at else None,
             strokes=published_strokes,
             drawn=drawn,
-            card=card_state,
+            card=published_card,
             studio=bool(state["studio"]),
             say_ready=bool(state["say_ready"] or not state["after_say"]),
             say=str(state["say"] or ""),
@@ -515,6 +662,11 @@ def _overlay_loop() -> None:
         )
         try:
             canvas.present()
+            if board_state is not None:
+                board_canvas.show()
+                board_canvas.present()
+            else:
+                board_canvas.hide()
         except Exception:
             logger.exception("Screen overlay present failed")
 
@@ -529,6 +681,9 @@ def _overlay_loop() -> None:
         canvas.opacity = 1.0
         canvas.delete("all")
         canvas.hide()
+        board_canvas.hide()
+        board_canvas.set_click_through(True)
+        _BOARD.reset()
         _publish(
             visible=False,
             marks=[],
@@ -553,12 +708,32 @@ def _overlay_loop() -> None:
             if kind in CARD_KINDS:
                 total += card_motion_seconds(layout_lesson_card(mark))
                 continue
+            if kind in BOARD_KINDS:
+                total += CARD_DRAW_SECONDS
+                card = _BOARD.layout(mark)
+                title_strokes = _DRAW.hand.strokes(
+                    str(card.get("title") or ""),
+                    float(card["write_x"]),
+                    float(card["write_y"]),
+                    26.0,
+                )
+                prev = None
+                for stroke in title_strokes:
+                    if prev is not None:
+                        total += _ANIM.lift_seconds(prev, stroke[0])
+                    total += _ANIM.advance(_ANIM.duration(stroke))
+                    prev = stroke[-1] if stroke else prev
+                continue
             local_mark = dict(mark)
             if kind == "point":
                 local_mark["radius"] = float(mark.get("radius") or ring_r)
-            strokes = mark_strokes(local_mark, index)
+            strokes = _DRAW.strokes(local_mark, index)
+            prev = None
             for stroke in strokes:
-                total += sequential_advance(pen_duration(stroke_length([stroke])))
+                if prev is not None and stroke:
+                    total += _ANIM.lift_seconds(prev, stroke[0])
+                total += _ANIM.advance(_ANIM.duration(stroke))
+                prev = stroke[-1] if stroke else prev
             if kind == "point":
                 total += 0.05
         return total
@@ -603,6 +778,10 @@ def _overlay_loop() -> None:
                     if continuation:
                         state["started"] = prev_started
                         state["say_ready"] = True
+                    else:
+                        _BOARD.reset()
+                    if continuation:
+                        pass
                     elif not state["after_say"]:
                         state["say_ready"] = True
                         state["started"] = time.monotonic()
@@ -657,7 +836,36 @@ def _overlay_loop() -> None:
                 )
                 if left and box[0] <= cx <= box[2] and box[1] <= cy <= box[3]:
                     _hide()
+            board_mark = next(
+                (mark for mark in state["marks"] if str(mark.get("do") or "") in BOARD_KINDS),
+                None,
+            )
+            if board_mark is not None and state["visible"]:
+                card = _BOARD.layout(board_mark, _offset())
+                left = win32api.GetAsyncKeyState(0x01) < 0
+                cx, cy = win32api.GetCursorPos()
+                over = _BOARD.hit(card, float(cx), float(cy)) != ""
+                board_canvas.set_click_through(not (over or _BOARD._drag or _BOARD._resize))
+                pressed = bool(state.get("board_down"))
+                if left and not pressed:
+                    action = _BOARD.begin(card, float(cx), float(cy))
+                    if action == "Clear":
+                        _hide()
+                    elif action == "Again":
+                        state["started"] = time.monotonic()
+                        state["finished_at"] = None
+                        state["fade_started"] = None
+                        state["opacity"] = 1.0
+                elif left and pressed:
+                    _BOARD.move(float(cx), float(cy))
+                elif pressed and not left:
+                    _BOARD.end()
+                state["board_down"] = left
+            else:
+                board_canvas.set_click_through(True)
+                state["board_down"] = False
         canvas.pump()
+        board_canvas.pump()
         time.sleep(0.016)
 
     while True:
@@ -678,6 +886,10 @@ def _stroke_order(kind: str) -> list[str]:
         return ["ring", "dot"]
     if kind in CARD_KINDS:
         return ["card"]
+    if kind in BOARD_KINDS:
+        return ["board"]
+    if kind in PATH_KINDS:
+        return ["path"]
     return ["circle"]
 
 

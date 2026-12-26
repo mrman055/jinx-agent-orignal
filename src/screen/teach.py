@@ -14,6 +14,7 @@ from src.screen.capture import ScreenSnapshot, capture_screen, screen_context_li
 from src.screen.overlay import draw_marks, release_say, remember_capture_window
 from src.screen.page import open_page
 from src.screen.units import POINT_RING_PT, points_to_px
+from src.screen.visual_teaching.visual_intelligence import VisualIntelligenceEngine
 
 logger = logging.getLogger("agent-Jinx_3932.screen")
 
@@ -32,7 +33,7 @@ _PAPER = re.compile(
     r"""(?:paper|card)\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*(['"])(.*?)\5)?\s*\)"""
 )
 _OPEN = re.compile(r"""openPage\(\s*(['"])(https?://.*?)\1\s*\)""")
-SAY_WAIT_SECONDS = 22.0
+SAY_WAIT_SECONDS = 40.0
 _stream_task: asyncio.Task[None] | None = None
 
 
@@ -165,6 +166,7 @@ def parse_teaching_reply(
         )
         mark["title"] = mark.get("label") or ""
         marks.append(mark)
+    marks.extend(VisualIntelligenceEngine().extra_marks(text, snapshot))
     if marks:
         return spoken, marks
 
@@ -266,9 +268,10 @@ def _draw_teaching_marks(
 ) -> None:
     if not marks:
         return
-    hold = max(12.0, len(spoken or "") / 14.0)
-    # Marks publish as soon as they parse. A late say() must not hide the overlay.
-    draw_marks(marks, hold_seconds=hold, studio=studio, after_say=False)
+    board = any(str(mark.get("do") or "") in {"board", "path", "sketch", "write"} for mark in marks)
+    hold = max(45.0 if board else 20.0, len(spoken or "") / 14.0)
+    # Speech starts the strokes. Each stroke keeps its own distance timing.
+    draw_marks(marks, hold_seconds=hold, studio=studio, after_say=True)
 
 
 async def _stream_teaching(
@@ -309,6 +312,10 @@ async def _stream_teaching(
         "point() rings one exact spot. "
         "paper() draws a Clicky lesson window: title bar, board, and a bold heading. "
         "For a to-do list, put the item lines on that board. "
+        + VisualIntelligenceEngine().prompt_lines()
+        + "If the user asks for a lesson board, circle the thing on the screen first, "
+        "then board(), then several path() strokes that sketch it on the board. "
+        "Keep every path point inside the board rectangle. "
         "Use triangle, arrow, and curve when the lesson is a shape drawing. "
         "Use openPage only when the user asked to open a page, and put it last. "
         "If several related controls matter, mark each one. "
@@ -326,7 +333,7 @@ async def _stream_teaching(
         stream = await client.chat.completions.create(
             model=model,
             temperature=0.1,
-            max_tokens=360,
+            max_tokens=1100 if VisualIntelligenceEngine().wants_board(question) else 360,
             stream=True,
             messages=[
                 {
@@ -370,6 +377,7 @@ async def _stream_teaching(
                 logger.info("[Jinx Screen] teaching marks=%s", last_drawn)
         spoken, marks = parse_teaching_reply(raw, snapshot)
         marks = _fold_todo_marks(question, marks)
+        marks = VisualIntelligenceEngine().complete(question, marks, snapshot)
         if spoken and not spoken_box.get("say"):
             spoken_box["say"] = spoken
             release_say(spoken)
@@ -414,6 +422,7 @@ async def _stream_teaching(
         )
         if not spoken_box.get("say"):
             spoken_box["say"] = _fallback(snapshot)
+            release_say(spoken_box["say"])
 
 
 async def locate_teaching_circles(

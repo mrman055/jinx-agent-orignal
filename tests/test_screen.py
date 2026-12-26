@@ -180,6 +180,32 @@ def test_box_uses_clicky_hand_segments():
     assert box[0] == (10, 20)
 
 
+def test_visual_teaching_engines_reuse_existing_paths():
+    from src.screen.visual_teaching.drawing_engine import DrawingEngine
+    from src.screen.visual_teaching.handwriting import HandwritingEngine
+    from src.screen.visual_teaching.stroke_animation import StrokeAnimationEngine
+    from src.screen.visual_teaching.visual_intelligence import VisualIntelligenceEngine
+
+    letters = HandwritingEngine().strokes("Pose", 10, 20, 24)
+    assert len(letters) >= 4
+    assert all(len(stroke) >= 2 for stroke in letters)
+    path = DrawingEngine().strokes(
+        {"do": "path", "points": [[0, 0], [20, 10], [40, 0], [60, 16]]},
+        0,
+    )
+    assert path and len(path[0]) > 4
+    anim = StrokeAnimationEngine()
+    duration = anim.duration(path[0])
+    assert 0.1 <= duration <= 1.4
+    early = anim.prefix(path[0], duration * 0.2, duration)
+    late = anim.prefix(path[0], duration * 0.8, duration)
+    assert len(early) < len(late)
+    raw = 'say("Look.")\ncircle(10, 10, 40, 40, "head")\nboard(80, 40, 200, 160, "Pose")\npath(100, 80, 140, 120, 180, 90)'
+    marks = VisualIntelligenceEngine().extra_marks(raw, _snapshot())
+    assert [mark["do"] for mark in marks] == ["board", "path"]
+    assert marks[1]["points"][0][0] == 150
+
+
 def test_clicky_screen_pen_timing_stays_in_range():
     from src.screen.draw_timing import ring_duration, sequential_advance
 

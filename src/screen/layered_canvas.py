@@ -201,19 +201,21 @@ def _ensure_class() -> None:
 class LayeredCanvas:
     """A tiny canvas API used by the existing overlay painter."""
 
-    def __init__(self, title: str, width: int, height: int) -> None:
+    def __init__(self, title: str, width: int, height: int, click_through: bool = True) -> None:
         _ensure_class()
         self.width = int(width)
         self.height = int(height)
         self.image = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
         self.draw = ImageDraw.Draw(self.image)
+        self.click_through = bool(click_through)
         ex = (
             WS_EX_LAYERED
-            | WS_EX_TRANSPARENT
             | WS_EX_TOOLWINDOW
             | WS_EX_TOPMOST
             | WS_EX_NOACTIVATE
         )
+        if self.click_through:
+            ex |= WS_EX_TRANSPARENT
         self.hwnd = user32.CreateWindowExW(
             ex,
             "JinxLayeredOverlay",
@@ -592,6 +594,17 @@ class LayeredCanvas:
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
+
+    def set_click_through(self, enabled: bool) -> None:
+        if bool(enabled) == self.click_through:
+            return
+        style = user32.GetWindowLongW(self.hwnd, -20)
+        if enabled:
+            style |= WS_EX_TRANSPARENT
+        else:
+            style &= ~WS_EX_TRANSPARENT
+        user32.SetWindowLongW(self.hwnd, -20, style)
+        self.click_through = bool(enabled)
 
     def pump(self) -> None:
         msg = wintypes.MSG()

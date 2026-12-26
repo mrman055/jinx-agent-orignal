@@ -235,7 +235,7 @@ def mark_strokes(mark: dict, index: int = 0) -> list[Stroke]:
     if kind == "point":
         radius = max(4.0, float(mark.get("radius", 12)))
         return [point_ring_stroke(x, y, radius, seed)]
-    if kind in {"card", "paper"}:
+    if kind in {"card", "paper", "board"}:
         return []
     return [circle_stroke(x + w / 2, y + h / 2, w / 2, h / 2, seed)]
 
