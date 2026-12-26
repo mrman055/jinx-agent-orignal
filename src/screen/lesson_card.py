@@ -36,6 +36,9 @@ HEADING_PT = 26.0
 CARD_DRAW_SECONDS = 0.32
 HOLD_SECONDS = 3.5
 FADE_SECONDS = 0.40
+CHECK_SECONDS = 0.35
+WRITE_BASE_SECONDS = 0.40
+WRITE_PER_CHAR = 0.015
 
 
 def _mix(base: str, wash: str, amount: float) -> str:
@@ -104,6 +107,204 @@ def layout_lesson_card(mark: dict[str, Any], dx: int = 0, dy: int = 0) -> dict[s
         "paper": BOARD,
         "header_fill": HEADER_FILL,
     }
+
+
+def write_seconds(text: str) -> float:
+    """Clicky writes a line for 0.4 s plus 0.015 s per character."""
+
+    return WRITE_BASE_SECONDS + max(0, len(str(text or ""))) * WRITE_PER_CHAR
+
+
+def card_motion_seconds(card: dict[str, Any]) -> float:
+    """Window fade, then the heading, then each checkbox and its line."""
+
+    total = CARD_DRAW_SECONDS + write_seconds(str(card.get("title") or ""))
+    for line in card.get("bullets") or []:
+        total += CHECK_SECONDS + write_seconds(str(line))
+    return total
+
+
+def card_motion(card: dict[str, Any], elapsed: float) -> dict[str, Any]:
+    """Reveal the lesson window, then write each line while the pen follows."""
+
+    title = str(card.get("title") or "")
+    bullets = [str(line) for line in (card.get("bullets") or [])]
+    motion: dict[str, Any] = {
+        "window": 0.0,
+        "title": 0.0,
+        "items": [{"check": 0.0, "text": 0.0} for _ in bullets],
+        "pen": None,
+        "done": False,
+    }
+    if elapsed <= 0:
+        return motion
+    window = max(0.0, min(1.0, elapsed / max(0.05, CARD_DRAW_SECONDS)))
+    motion["window"] = window
+    if elapsed < CARD_DRAW_SECONDS:
+        motion["pen"] = _window_pen(card, window)
+        return motion
+
+    clock = elapsed - CARD_DRAW_SECONDS
+    title_dur = write_seconds(title)
+    if clock < title_dur:
+        motion["title"] = clock / title_dur
+        motion["pen"] = _text_pen(card, title, motion["title"], heading=True)
+        return motion
+    motion["title"] = 1.0
+    clock -= title_dur
+
+    for index, line in enumerate(bullets):
+        item = motion["items"][index]
+        if clock < CHECK_SECONDS:
+            item["check"] = clock / CHECK_SECONDS
+            motion["pen"] = _check_pen(card, index, item["check"])
+            return motion
+        item["check"] = 1.0
+        clock -= CHECK_SECONDS
+        line_dur = write_seconds(line)
+        if clock < line_dur:
+            item["text"] = clock / line_dur
+            motion["pen"] = _text_pen(card, line, item["text"], heading=False, index=index)
+            return motion
+        item["text"] = 1.0
+        clock -= line_dur
+
+    motion["done"] = True
+    if bullets:
+        motion["pen"] = _text_pen(card, bullets[-1], 1.0, heading=False, index=len(bullets) - 1)
+    else:
+        motion["pen"] = _text_pen(card, title, 1.0, heading=True)
+    return motion
+
+
+def _window_pen(card: dict[str, Any], window: float) -> list[float]:
+    left = float(card["x"])
+    top = float(card["y"])
+    width = float(card["width"])
+    return [left + width * max(0.15, window), top + float(card["header"]) * 0.45]
+
+
+def _text_width(text: str, size: int, bold: bool = False) -> float:
+    return max(0.0, len(text) * size * (0.56 if bold else 0.50))
+
+
+def _text_pen(
+    card: dict[str, Any],
+    text: str,
+    reveal: float,
+    heading: bool,
+    index: int = 0,
+) -> list[float]:
+    write_x = float(card["write_x"])
+    write_y = float(card["write_y"])
+    size = points_to_px(20 if heading else 15)
+    shown = max(0.0, min(1.0, reveal)) * len(text)
+    prefix = text[: int(shown)]
+    width = _text_width(prefix, int(round(size)), bold=heading)
+    if heading:
+        return [write_x + width + 2.0, write_y + points_to_px(20)]
+    check = float(card["check_px"])
+    row = float(card["row"])
+    row_y = write_y + points_to_px(48) + index * row
+    return [write_x + check + points_to_px(10) + width + 2.0, row_y + check / 2]
+
+
+def _check_pen(card: dict[str, Any], index: int, progress: float) -> list[float]:
+    write_x = float(card["write_x"])
+    write_y = float(card["write_y"])
+    check = float(card["check_px"])
+    row = float(card["row"])
+    row_y = write_y + points_to_px(48) + index * row
+    points = [
+        (write_x, row_y),
+        (write_x + check, row_y),
+        (write_x + check, row_y + check),
+        (write_x, row_y + check),
+        (write_x, row_y),
+    ]
+    travel = max(0.0, min(1.0, progress)) * 4.0
+    side = min(3, int(travel))
+    frac = travel - side
+    x1, y1 = points[side]
+    x2, y2 = points[side + 1]
+    return [x1 + (x2 - x1) * frac, y1 + (y2 - y1) * frac]
+
+
+def _measure(canvas: Any, text: str, font: tuple[Any, ...]) -> float:
+    measure = getattr(canvas, "text_width", None)
+    if callable(measure):
+        return float(measure(text, font))
+    size = int(font[1]) if len(font) > 1 else 12
+    bold = len(font) > 2 and str(font[2]).lower() == "bold"
+    return _text_width(text, size, bold)
+
+
+def _write_line(
+    canvas: Any,
+    x: float,
+    y: float,
+    text: str,
+    reveal: float,
+    fill: str,
+    font: tuple[Any, ...],
+) -> float:
+    """Write left to right. The newest letter fades in, as Clicky's glyphs do."""
+
+    if reveal <= 0 or not text:
+        return x
+    shown = max(0.0, min(1.0, reveal)) * len(text)
+    count = min(len(text), int(shown))
+    frac = shown - count
+    prefix = text[:count]
+    if prefix:
+        canvas.create_text(x, y, text=prefix, fill=fill, anchor="w", font=font, alpha=1.0)
+    end = x + _measure(canvas, prefix, font)
+    if count < len(text) and frac > 0.02:
+        canvas.create_text(
+            end,
+            y,
+            text=text[count],
+            fill=fill,
+            anchor="w",
+            font=font,
+            alpha=max(0.15, frac),
+        )
+        end += _measure(canvas, text[count], font) * frac
+    return end
+
+
+def _paint_check(canvas: Any, card: dict[str, Any], index: int, progress: float) -> None:
+    if progress <= 0:
+        return
+    write_x = float(card["write_x"])
+    write_y = float(card["write_y"])
+    check = float(card["check_px"])
+    row = float(card["row"])
+    row_y = write_y + points_to_px(48) + index * row
+    corners = [
+        (write_x, row_y),
+        (write_x + check, row_y),
+        (write_x + check, row_y + check),
+        (write_x, row_y + check),
+        (write_x, row_y),
+    ]
+    travel = max(0.0, min(1.0, progress)) * 4.0
+    drawn: list[float] = [corners[0][0], corners[0][1]]
+    for side in range(4):
+        if travel <= side:
+            break
+        frac = min(1.0, travel - side)
+        x1, y1 = corners[side]
+        x2, y2 = corners[side + 1]
+        drawn.extend([x1 + (x2 - x1) * frac, y1 + (y2 - y1) * frac])
+        if frac < 1:
+            break
+    if len(drawn) >= 4:
+        canvas.create_line(
+            drawn,
+            fill=INK,
+            width=max(1, int(round(points_to_px(1.5)))),
+        )
 
 
 def paint_lesson_card(canvas: Any, card: dict[str, Any], reveal: float = 1.0) -> None:
@@ -193,36 +394,47 @@ def paint_lesson_card(canvas: Any, card: dict[str, Any], reveal: float = 1.0) ->
     )
     write_x = float(card["write_x"])
     write_y = float(card["write_y"])
-    canvas.create_text(
+    motion = card.get("motion") if isinstance(card.get("motion"), dict) else None
+    title_reveal = 1.0 if motion is None else float(motion.get("title") or 0.0)
+    heading_font = ("Segoe UI", max(16, int(round(points_to_px(20)))), "bold")
+    _write_line(
+        canvas,
         write_x,
         write_y + points_to_px(20),
-        text=str(card.get("title") or ""),
-        fill=HEADING,
-        anchor="w",
-        font=("Segoe UI", max(16, int(round(points_to_px(20)))), "bold"),
-        alpha=alpha,
+        str(card.get("title") or ""),
+        title_reveal,
+        HEADING,
+        heading_font,
     )
     check = float(card["check_px"])
     row = float(card["row"])
+    body_font = ("Segoe UI", max(13, int(round(points_to_px(15)))))
+    items = list(motion.get("items") or []) if motion is not None else []
     for index, line in enumerate(card.get("bullets") or []):
         row_y = write_y + points_to_px(48) + index * row
-        canvas.create_rectangle(
-            write_x,
-            row_y,
-            write_x + check,
-            row_y + check,
-            outline=INK,
-            width=max(1, int(round(points_to_px(1.5)))),
-            alpha=alpha,
-        )
-        canvas.create_text(
+        item = items[index] if index < len(items) else {"check": 1.0, "text": 1.0}
+        check_reveal = 1.0 if motion is None else float(item.get("check") or 0.0)
+        text_reveal = 1.0 if motion is None else float(item.get("text") or 0.0)
+        if motion is None or check_reveal >= 0.999:
+            canvas.create_rectangle(
+                write_x,
+                row_y,
+                write_x + check,
+                row_y + check,
+                outline=INK,
+                width=max(1, int(round(points_to_px(1.5)))),
+                alpha=alpha,
+            )
+        else:
+            _paint_check(canvas, card, index, check_reveal)
+        _write_line(
+            canvas,
             write_x + check + points_to_px(10),
             row_y + check / 2,
-            text=str(line),
-            fill=BODY,
-            anchor="w",
-            font=("Segoe UI", max(13, int(round(points_to_px(15))))),
-            alpha=alpha,
+            str(line),
+            text_reveal,
+            BODY,
+            body_font,
         )
 
 

@@ -126,6 +126,38 @@ def test_todo_card_uses_clicky_lesson_window():
     assert FADE_SECONDS <= 0.5
 
 
+def test_lesson_card_writes_lines_in_order():
+    from src.screen.lesson_card import card_motion, card_motion_seconds, layout_lesson_card, write_seconds
+
+    card = layout_lesson_card(
+        {
+            "do": "card",
+            "x": 80,
+            "y": 160,
+            "title": "Tomorrow's to-do list",
+            "bullets": ["Go to town", "Work on some projects"],
+        }
+    )
+    early = card_motion(card, 0.1)
+    assert early["window"] < 1
+    assert early["title"] == 0
+    mid = card_motion(card, 0.32 + write_seconds(card["title"]) * 0.5)
+    assert mid["title"] > 0.4
+    assert mid["items"][0]["text"] == 0
+    later = card_motion(
+        card,
+        0.32 + write_seconds(card["title"]) + 0.35 + write_seconds("Go to town") * 0.4,
+    )
+    assert later["items"][0]["check"] == 1
+    assert 0 < later["items"][0]["text"] < 1
+    assert later["items"][1]["text"] == 0
+    assert later["pen"] is not None
+    assert card_motion_seconds(card) > 2.0
+    done = card_motion(card, card_motion_seconds(card) + 0.1)
+    assert done["done"] is True
+    assert done["items"][1]["text"] == 1
+
+
 def test_even_outline_keeps_clicky_pen_width():
     from src.screen.layered_canvas import _even_outline
 

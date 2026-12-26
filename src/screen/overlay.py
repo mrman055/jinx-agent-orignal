@@ -21,6 +21,8 @@ from src.screen.draw_timing import pen_duration, sequential_advance
 from src.screen.lesson_card import (
     CARD_DRAW_SECONDS,
     FADE_SECONDS,
+    card_motion,
+    card_motion_seconds,
     layout_lesson_card,
     paint_lesson_card,
 )
@@ -383,9 +385,18 @@ def _overlay_loop() -> None:
             return 0.0
         return max(0.0, min(1.0, elapsed / max(0.05, CARD_DRAW_SECONDS)))
 
-    def _paint_card(mark: dict[str, Any], dx: int, dy: int, reveal: float) -> dict[str, Any]:
+    def _paint_card(
+        mark: dict[str, Any],
+        dx: int,
+        dy: int,
+        reveal: float,
+        elapsed: float,
+        writing: bool,
+    ) -> dict[str, Any]:
         card = layout_lesson_card(mark, dx, dy)
         card["reveal"] = reveal
+        if writing:
+            card["motion"] = card_motion(card, elapsed)
         paint_lesson_card(canvas, card, reveal)
         return card
 
@@ -416,8 +427,12 @@ def _overlay_loop() -> None:
             glow = colour != STUDIO_INK
             if kind in CARD_KINDS:
                 if drawing or state["cards_only"] or state.get("fade_started") is not None:
-                    card_state = _paint_card(mark, dx, dy, 1.0)
+                    writing = bool(drawing and state["finished_at"] is None)
+                    card_state = _paint_card(mark, dx, dy, 1.0, elapsed, writing)
                     card_state["reveal"] = reveal
+                    pen = (card_state.get("motion") or {}).get("pen")
+                    if writing and isinstance(pen, list) and len(pen) >= 2:
+                        cursor_at = (float(pen[0]), float(pen[1]))
                 published_strokes.append({"do": kind, "order": ["card"], "points": 0})
                 continue
             local_mark = dict(mark)
@@ -536,7 +551,7 @@ def _overlay_loop() -> None:
         for index, mark in enumerate(state["marks"]):
             kind = str(mark.get("do") or "")
             if kind in CARD_KINDS:
-                total += CARD_DRAW_SECONDS
+                total += card_motion_seconds(layout_lesson_card(mark))
                 continue
             local_mark = dict(mark)
             if kind == "point":

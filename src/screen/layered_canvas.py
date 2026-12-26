@@ -430,7 +430,18 @@ class LayeredCanvas:
         if alpha >= 0.999:
             self.draw.text((float(x), float(y)), text, font=font, fill=fill, anchor=anchor)
             return
-        self._stamp(_paint, (x - 80, y - 24, x + 280, y + 24))
+        span = max(280.0, float(font.getlength(text)) + 24.0)
+        self._stamp(_paint, (x - 80, y - 24, x + span, y + 24))
+
+    def text_width(self, text: str, font_spec: Any = None) -> float:
+        spec = font_spec or ("Segoe UI", 12)
+        size = 12
+        bold = False
+        if isinstance(spec, tuple) and len(spec) >= 2:
+            size = int(spec[1])
+            bold = len(spec) >= 3 and str(spec[2]).lower() == "bold"
+        font = _font(size, bold)
+        return float(font.getlength(str(text or "")))
 
     def _raster_pen(
         self,
