@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 
-from src.screen.draw_timing import pen_duration, sequential_advance
 from src.screen.sketch import Stroke, stroke_length
 from src.visual_tutor.paths import ease_in_out, partial_stroke
 
-LIFT_SECONDS = 0.08
-REPOSITION_PX_PER_SEC = 2200.0
+LIFT_SECONDS = 0.02
+REPOSITION_PX_PER_SEC = 4200.0
+PEN_PX_PER_SEC = 2600.0
+MIN_STROKE = 0.04
+MAX_STROKE = 0.48
+STROKE_GAP = 0.008
 
 
 def draw_speed() -> float:
@@ -25,10 +28,11 @@ class StrokeAnimationEngine:
 
     def duration(self, stroke: Stroke) -> float:
         length = stroke_length([stroke]) if stroke else 0.0
-        return pen_duration(length) / draw_speed()
+        raw = max(MIN_STROKE, min(MAX_STROKE, length / PEN_PX_PER_SEC))
+        return raw / draw_speed()
 
     def advance(self, duration: float) -> float:
-        return sequential_advance(duration)
+        return max(0.0, float(duration)) + STROKE_GAP
 
     def progress(self, elapsed: float, duration: float) -> float:
         if duration <= 0:
@@ -41,7 +45,7 @@ class StrokeAnimationEngine:
     def lift_seconds(self, start: tuple[float, float], end: tuple[float, float]) -> float:
         dist = ((end[0] - start[0]) ** 2 + (end[1] - start[1]) ** 2) ** 0.5
         travel = dist / REPOSITION_PX_PER_SEC
-        return max(LIFT_SECONDS, min(0.28, travel))
+        return max(LIFT_SECONDS, min(0.08, travel))
 
     def lift_point(
         self,

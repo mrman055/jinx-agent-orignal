@@ -6,7 +6,7 @@ from typing import Any
 
 from src.screen.sketch import Stroke, mark_strokes
 from src.screen.visual_teaching.handwriting import HandwritingEngine
-from src.visual_tutor.paths import densify, quadratic_bezier
+from src.visual_tutor.paths import cubic_bezier, densify, quadratic_bezier
 
 
 class DrawingEngine:
@@ -27,16 +27,23 @@ class DrawingEngine:
         if kind in {"path", "sketch"}:
             points = mark.get("points") or []
             stroke = [(float(p[0]), float(p[1])) for p in points if isinstance(p, (list, tuple)) and len(p) >= 2]
+            if len(stroke) >= 4:
+                smooth: Stroke = []
+                for index in range(len(stroke) - 1):
+                    p0 = stroke[index - 1] if index else stroke[index]
+                    p1 = stroke[index]
+                    p2 = stroke[index + 1]
+                    p3 = stroke[index + 2] if index + 2 < len(stroke) else p2
+                    c1 = (p1[0] + (p2[0] - p0[0]) / 6.0, p1[1] + (p2[1] - p0[1]) / 6.0)
+                    c2 = (p2[0] - (p3[0] - p1[0]) / 6.0, p2[1] - (p3[1] - p1[1]) / 6.0)
+                    piece = cubic_bezier(p1, c1, c2, p2, steps=8)
+                    smooth.extend(piece if not smooth else piece[1:])
+                return [densify(smooth, 2.0)]
             if len(stroke) >= 3:
-                smooth: Stroke = [stroke[0]]
-                for index in range(1, len(stroke) - 1):
-                    mid = (
-                        (stroke[index][0] + stroke[index + 1][0]) / 2.0,
-                        (stroke[index][1] + stroke[index + 1][1]) / 2.0,
-                    )
-                    piece = quadratic_bezier(smooth[-1], stroke[index], mid)
-                    smooth.extend(piece[1:])
-                smooth.extend(densify([smooth[-1], stroke[-1]], 3.0)[1:])
-                return [densify(smooth, 3.0)]
+                mid = (
+                    (stroke[1][0] + stroke[2][0]) / 2.0,
+                    (stroke[1][1] + stroke[2][1]) / 2.0,
+                )
+                return [densify(quadratic_bezier(stroke[0], stroke[1], mid) + [stroke[2]], 3.0)]
             return [densify(stroke, 3.0)] if len(stroke) >= 2 else []
         return mark_strokes(mark, index)

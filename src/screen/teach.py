@@ -33,8 +33,9 @@ _PAPER = re.compile(
     r"""(?:paper|card)\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*(['"])(.*?)\5)?\s*\)"""
 )
 _OPEN = re.compile(r"""openPage\(\s*(['"])(https?://.*?)\1\s*\)""")
-SAY_WAIT_SECONDS = 40.0
+SAY_WAIT_SECONDS = 70.0
 _stream_task: asyncio.Task[None] | None = None
+_last_lesson = ""
 
 
 def _map_value(snapshot: ScreenSnapshot, value: Any, axis: str) -> float:
@@ -270,8 +271,108 @@ def _draw_teaching_marks(
         return
     board = any(str(mark.get("do") or "") in {"board", "path", "sketch", "write"} for mark in marks)
     hold = max(45.0 if board else 20.0, len(spoken or "") / 14.0)
-    # Speech starts the strokes. Each stroke keeps its own distance timing.
-    draw_marks(marks, hold_seconds=hold, studio=studio, after_say=True)
+    # Marks start as soon as they are known. Each stroke keeps its own timing.
+    draw_marks(marks, hold_seconds=hold, studio=studio, after_say=False)
+
+
+async def _gemini_teaching_chunks(prompt: str, image_jpeg: bytes):
+    """Stream a teaching program from Gemini when a Google key is present."""
+
+    key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if not key:
+        return
+    from google import genai
+    from google.genai import types
+
+    model = os.getenv("JINX_TEACH_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+    client = genai.Client(api_key=key)
+    stream = await client.aio.models.generate_content_stream(
+        model=model,
+        contents=[
+            prompt,
+            types.Part.from_bytes(data=image_jpeg, mime_type="image/jpeg"),
+        ],
+    )
+    async for chunk in stream:
+        text = str(getattr(chunk, "text", None) or "")
+        if text:
+            yield text
+
+
+async def _grok_teaching_chunks(prompt: str, image_b64: str, board: bool = False):
+    key = os.getenv("XAI_API_KEY", "").strip()
+    if not key:
+        return
+    from openai import AsyncOpenAI
+
+    model = (
+        os.getenv("JINX_TEACH_GROK_MODEL", "grok-4.5").strip()
+        or "grok-4.5"
+    )
+    client = AsyncOpenAI(api_key=key, base_url="https://api.x.ai/v1", timeout=70.0)
+    stream = await client.chat.completions.create(
+        model=model,
+        temperature=0.1,
+        max_tokens=1800 if board else 360,
+        stream=True,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"},
+                    },
+                ],
+            }
+        ],
+    )
+    async for event in stream:
+        delta = ""
+        try:
+            delta = str(event.choices[0].delta.content or "")
+        except Exception:
+            delta = ""
+        if delta:
+            yield delta
+
+
+async def _teaching_chunks(prompt: str, snapshot: ScreenSnapshot, image_b64: str, board: bool = False):
+    saw = False
+    async for text in _grok_teaching_chunks(prompt, image_b64, board):
+        saw = True
+        yield text
+    if saw:
+        return
+    fallback = os.getenv("JINX_GROK_MODEL", "grok-4.7").strip() or "grok-4.7"
+    preferred = (
+        os.getenv("JINX_TEACH_GROK_MODEL", "grok-4.5").strip()
+        or "grok-4.5"
+    )
+    if fallback != preferred:
+        previous = os.environ.get("JINX_TEACH_GROK_MODEL")
+        os.environ["JINX_TEACH_GROK_MODEL"] = fallback
+        try:
+            async for text in _grok_teaching_chunks(prompt, image_b64, board):
+                saw = True
+                yield text
+        finally:
+            if previous is None:
+                os.environ.pop("JINX_TEACH_GROK_MODEL", None)
+            else:
+                os.environ["JINX_TEACH_GROK_MODEL"] = previous
+        if saw:
+            return
+    try:
+        async for text in _gemini_teaching_chunks(prompt, snapshot.image_jpeg):
+            yield text
+    except Exception as error:
+        logger.warning(
+            "Gemini teaching failed (%s: %s)",
+            type(error).__name__,
+            error,
+        )
 
 
 async def _stream_teaching(
@@ -280,15 +381,11 @@ async def _stream_teaching(
     spoken_box: dict[str, str],
     drawn_box: dict[str, int],
 ) -> None:
-    key = os.getenv("XAI_API_KEY", "").strip()
-    model = os.getenv("JINX_GROK_MODEL", "grok-4.7").strip() or "grok-4.7"
-    if not key:
+    if not os.getenv("GOOGLE_API_KEY", "").strip() and not os.getenv("XAI_API_KEY", "").strip():
         spoken_box["say"] = _fallback(snapshot)
         return
 
-    from openai import AsyncOpenAI
-
-    client = AsyncOpenAI(api_key=key, base_url="https://api.x.ai/v1", timeout=40.0)
+    global _last_lesson
     image_b64 = base64.b64encode(snapshot.image_jpeg).decode("ascii")
     studio = _studio_request(question)
     prompt = (
@@ -314,14 +411,20 @@ async def _stream_teaching(
         "For a to-do list, put the item lines on that board. "
         + VisualIntelligenceEngine().prompt_lines()
         + "If the user asks for a lesson board, circle the thing on the screen first, "
-        "then board(), then several path() strokes that sketch it on the board. "
+        "then board(), then path() strokes that sketch it on the board. "
         "Keep every path point inside the board rectangle. "
+        "When circling a character head, put the circle on the head and face, not the chest or torso. "
+        "Copy a reference pose stroke by stroke. Do not replace it with a generic stick figure. "
+        "Use write() for equations and labels, and erase() when the user asks to clear the last diagram. "
+        "If the user asks for a different example, erase the last diagram and teach a new shape or new numbers. "
+        "Do not redraw the previous diagram. "
         "Use triangle, arrow, and curve when the lesson is a shape drawing. "
         "Use openPage only when the user asked to open a page, and put it last. "
         "If several related controls matter, mark each one. "
         "Do not invent controls you cannot see. Do not mention secrets, passwords, or keys.\n"
         f"{screen_context_line(snapshot)}\n"
-        f"User asked: {question}"
+        + (f"Previous lesson: {_last_lesson}\n" if _last_lesson else "")
+        + f"User asked: {question}"
     )
     raw = ""
     last_drawn = 0
@@ -329,35 +432,14 @@ async def _stream_teaching(
     saw_token = False
     pending_marks: list[dict[str, Any]] = []
     try:
-        logger.info("[Jinx Screen] streaming Grok teaching program")
-        stream = await client.chat.completions.create(
-            model=model,
-            temperature=0.1,
-            max_tokens=1100 if VisualIntelligenceEngine().wants_board(question) else 360,
-            stream=True,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{image_b64}"
-                            },
-                        },
-                    ],
-                }
-            ],
-        )
-        async for event in stream:
-            delta = ""
-            try:
-                delta = str(event.choices[0].delta.content or "")
-            except Exception:
-                delta = ""
-            if not delta:
-                continue
+        logger.info("[Jinx Screen] streaming teaching program")
+        board_request = VisualIntelligenceEngine().wants_board(question)
+        if VisualIntelligenceEngine().wants_erase(question):
+            from src.screen.overlay import clear_marks
+
+            clear_marks()
+            logger.info("[Jinx Screen] cleared the previous lesson")
+        async for delta in _teaching_chunks(prompt, snapshot, image_b64, board_request):
             if not saw_token:
                 saw_token = True
                 logger.info("[Jinx Screen] teaching first token")
@@ -368,6 +450,8 @@ async def _stream_teaching(
                 spoken_box["say"] = spoken
                 release_say(spoken)
                 logger.info("[Jinx Screen] teaching say ready chars=%s", len(spoken))
+            # Complete path() and write() lines can draw while the rest of the program streams.
+            marks = [mark for mark in marks if str(mark.get("do") or "") != "erase"]
             if marks:
                 pending_marks = marks
             if len(pending_marks) > last_drawn:
@@ -378,6 +462,12 @@ async def _stream_teaching(
         spoken, marks = parse_teaching_reply(raw, snapshot)
         marks = _fold_todo_marks(question, marks)
         marks = VisualIntelligenceEngine().complete(question, marks, snapshot)
+        if VisualIntelligenceEngine().wants_erase(question, raw):
+            from src.screen.overlay import clear_marks
+
+            clear_marks()
+            marks = [mark for mark in marks if str(mark.get("do") or "") != "erase"]
+            last_drawn = 0
         if spoken and not spoken_box.get("say"):
             spoken_box["say"] = spoken
             release_say(spoken)
@@ -413,7 +503,9 @@ async def _stream_teaching(
         if opened_match and not opened:
             open_page(opened_match.group(2))
             opened = True
-        logger.info("[Jinx Screen] Grok teaching reply chars=%s", len(raw))
+        logger.info("[Jinx Screen] teaching reply chars=%s", len(raw))
+        if drawn_box.get("count"):
+            _last_lesson = question
     except Exception as error:
         logger.warning(
             "Teaching locate failed (%s: %s)",

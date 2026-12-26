@@ -189,6 +189,7 @@ def test_visual_teaching_engines_reuse_existing_paths():
     letters = HandwritingEngine().strokes("Pose", 10, 20, 24)
     assert len(letters) >= 4
     assert all(len(stroke) >= 2 for stroke in letters)
+    assert max(len(stroke) for stroke in letters) >= 8
     path = DrawingEngine().strokes(
         {"do": "path", "points": [[0, 0], [20, 10], [40, 0], [60, 16]]},
         0,
@@ -196,7 +197,8 @@ def test_visual_teaching_engines_reuse_existing_paths():
     assert path and len(path[0]) > 4
     anim = StrokeAnimationEngine()
     duration = anim.duration(path[0])
-    assert 0.1 <= duration <= 1.4
+    assert 0.04 <= duration <= 0.48
+    assert anim.lift_seconds((0, 0), (40, 0)) <= 0.08
     early = anim.prefix(path[0], duration * 0.2, duration)
     late = anim.prefix(path[0], duration * 0.8, duration)
     assert len(early) < len(late)
@@ -204,6 +206,19 @@ def test_visual_teaching_engines_reuse_existing_paths():
     marks = VisualIntelligenceEngine().extra_marks(raw, _snapshot())
     assert [mark["do"] for mark in marks] == ["board", "path"]
     assert marks[1]["points"][0][0] == 150
+    equation = HandwritingEngine().strokes("a^2 + b^2 = c^2", 10, 40, 24)
+    assert len(equation) >= 8
+    written = VisualIntelligenceEngine().extra_marks(
+        'erase()\nboard(80, 40, 200, 160, "Pythagoras")\nwrite(100, 180, "a^2 + b^2 = c^2")',
+        _snapshot(),
+    )
+    assert [mark["do"] for mark in written] == ["erase", "board", "write"]
+    pose_marks = VisualIntelligenceEngine().complete(
+        "Look at my wallpaper and sketch a similar pose on the lesson board",
+        [{"do": "path", "points": [[100, 80], [140, 120]], "layer": "board"}],
+        _snapshot(),
+    )
+    assert any(mark.get("do") == "path" and mark.get("points") == [[100, 80], [140, 120]] for mark in pose_marks)
 
 
 def test_clicky_screen_pen_timing_stays_in_range():

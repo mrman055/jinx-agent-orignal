@@ -218,6 +218,8 @@ def _normalize_marks(circles: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for item in circles:
         try:
             kind = str(item.get("do") or "ring").lower()
+            if kind == "erase":
+                continue
             mark = {
                 "do": kind,
                 "x": int(item.get("x", 0)),
@@ -542,10 +544,11 @@ def _overlay_loop() -> None:
             if kind in BOARD_KINDS:
                 published_strokes.append({"do": kind, "order": ["board"], "points": 0})
                 if drawing and board_state is not None:
-                    if elapsed < clock + CARD_DRAW_SECONDS:
+                    board_reveal = 0.12
+                    if elapsed < clock + board_reveal:
                         unfinished = True
                         break
-                    clock += CARD_DRAW_SECONDS
+                    clock += board_reveal
                     title_strokes = _DRAW.hand.strokes(
                         str(board_state.get("title") or ""),
                         float(board_state["write_x"]),
@@ -709,7 +712,7 @@ def _overlay_loop() -> None:
                 total += card_motion_seconds(layout_lesson_card(mark))
                 continue
             if kind in BOARD_KINDS:
-                total += CARD_DRAW_SECONDS
+                total += 0.12
                 card = _BOARD.layout(mark)
                 title_strokes = _DRAW.hand.strokes(
                     str(card.get("title") or ""),
@@ -890,6 +893,8 @@ def _stroke_order(kind: str) -> list[str]:
         return ["board"]
     if kind in PATH_KINDS:
         return ["path"]
+    if kind == "erase":
+        return []
     return ["circle"]
 
 
